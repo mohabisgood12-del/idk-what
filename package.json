@@ -1,0 +1,23 @@
+{
+  "name": "heritage-ar",
+  "private": true,
+  "version": "0.1.0",
+  "description": "HeritageAR — explore the present, discover the past, experience history through augmented reality.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev -w @heritage-ar/api",
+    "dev:web": "npm run dev -w @heritage-ar/web",
+    "build": "npm run build -w @heritage-ar/web && npm run build -w @heritage-ar/api",
+    "typecheck": "npm run typecheck -w @heritage-ar/api && npm run typecheck -w @heritage-ar/web",
+    "test": "npm run test -w @heritage-ar/api",
+    "db:generate": "npm run db:generate -w @heritage-ar/api",
+    "db:migrate": "npm run db:migrate -w @heritage-ar/api",
+    "db:seed": "npm run db:seed -w @heritage-ar/api"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
