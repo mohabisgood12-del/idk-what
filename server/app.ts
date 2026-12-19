@@ -1,0 +1,1907 @@
+import crypto from 'node:crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import helmet from 'helmet';
+import compression from 'compression';
+import cookieParser from 'cookie-parser';
+import {
+  ADMIN_ROLES,
+  CAMERA_MANAGER_ROLES,
+  CAMERA_NEARBY_RADIUS_KM,
+  CONTENT_WRITER_ROLES,
+  LANGUAGES,
+  MEDIA_MODERATOR_ROLES,
+  ROLES,
+  SYSTEM_ADMIN_ROLES,
+  adminBootstrapSchema,
+  arExperienceCreateSchema,
+  arModelCreateSchema,
+  assistantAskSchema,
+  cameraAuthorizationSchema,
+  cameraCreateSchema,
+  cameraUpdateSchema,
+  changePasswordSchema,
+  deleteAccountSchema,
+  forgotPasswordSchema,
+  locationCreateSchema,
+  loginSchema,
+  moderateSubmissionSchema,
+  profileUpdateSchema,
+  promoteSubmissionSchema,
+  questProgressSchema,
+  quizSubmitSchema,
+  registerSchema,
+  resetPasswordSchema,
+  submissionCreateSchema,
+  type Language,
+  type Role,
+} from '../shared/contracts.ts';
+import { createStore, type AppStore, type StoredUser } from './store.ts';
+import { AppError, formatZodError } from './lib/errors.ts';
+import {
+  generateOpaqueToken,
+  hashIp,
+  hashPassword,
+  safeFetchExternalPage,
+  sha256Hex,
+  verifyDummyPassword,
+  verifyPassword,
+} from './lib/security.ts';
+import { haversineKm } from './lib/geo.ts';
+import { askAssistant } from './services/assistant.ts';
+import {
+  enrichMonument,
+  fetchDistrictGeometry,
+  fetchLiveWeather,
+  resolvePlaceByCoords,
+  resolvePlaceByQuery,
+  searchGlobalPlaces,
+} from './services/worldExplorer.ts';
+import {
+  getGlobalCityById,
+  getGlobalDirectoryStats,
+  getNearbyGlobalCities,
+  listGlobalCities,
+  listGlobalCountries,
+  listGlobalStates,
+  queryWorldDistrictsCompat,
+} from './services/globalDirectory.ts';
+import {
+  fetchChronosWikiSummary,
+  fetchWorldMonitorNews,
+  getChronosCivilizations,
+  getChronosFigures,
+  getFiguresTotalCount,
+  getTimelineSnapshot,
+  listChronosEpochs,
+  runPrimeResearch,
+  searchWikiLive,
+} from './services/chronosService.ts';
+
+declare global {
+  namespace Express {
+    interface Request {
+      user?: StoredUser;
+      sessionId?: string;
+      authViaCookie?: boolean;
+      requestId?: string;
+    }
+  }
+}
+
+const SESSION_COOKIE = 'heritagear_session';
+
+function parseLang(raw: unknown): Language {
+  if (typeof raw === 'string' && (LANGUAGES as readonly string[]).includes(raw)) {
+    return raw as Language;
+  }
+  return 'en';
+}
+
+function parseBody<T>(schema: { safeParse: (d: unknown) => { success: boolean; data?: T; error?: { issues: { path: PropertyKey[]; message: string }[] } } }, data: unknown): T {
+  const res = schema.safeParse(data);
+  if (!res.success) {
+    throw new AppError(400, 'BAD_REQUEST', 'Invalid request data', formatZodError(res.error!));
+  }
+  return res.data as T;
+}
+
+// Simple bounded sliding-window rate limiter (disabled in NODE_ENV=test)
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  return (req: Request, _res: Response, next: NextFunction) => {
+    if (process.env.NODE_ENV === 'test') return next();
+    const key = req.ip || 'unknown';
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const arr = (hits.get(key) ?? []).filter((t) => t > cutoff);
+    if (arr.length >= maxRequests) {
+      return next(new AppError(429, 'RATE_LIMITED', 'Too many requests. Please try again shortly.'));
+    }
+    arr.push(now);
+    hits.set(key, arr);
+    if (hits.size > 5000) {
+      for (const [k, v] of hits.entries()) {
+        if (v.every((t) => t <= cutoff)) hits.delete(k);
+      }
+    }
+    return next();
+  };
+}
+
+export async function createApp(customStore?: AppStore) {
+  const store = customStore ?? createStore();
+  await store.initEnvAdmin();
+
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  // Security headers compatible with iframe preview (no X-Frame-Options)
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      frameguard: false,
+    }),
+  );
+  app.use(compression());
+  app.use(cookieParser());
+  app.use(express.json({ limit: '64kb' }));
+
+  // Attach request ID
+  app.use((req, res, next) => {
+    req.requestId = crypto.randomUUID().slice(0, 12);
+    res.setHeader('X-Request-Id', req.requestId);
+    next();
+  });
+
+  // Strict CORS allowlist (never wildcard with credentials)
+  const configuredOrigins = new Set(
+    [
+      process.env.WEB_ORIGIN,
+      ...(process.env.CORS_EXTRA_ORIGINS?.split(',') ?? []),
+    ]
+      .map((s) => s?.trim())
+      .filter((s): s is string => Boolean(s)),
+  );
+
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      let sameHost = false;
+      try {
+        sameHost = Boolean(host) && new URL(origin).host === host;
+      } catch {
+        sameHost = false;
+      }
+      if (sameHost || configuredOrigins.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      }
+    }
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    next();
+  });
+
+  // Attach session from Bearer token (primary) OR cookie (secondary)
+  app.use((req, _res, next) => {
+    const authHeader = req.headers.authorization;
+    let rawToken: string | undefined;
+    let viaCookie = false;
+    if (authHeader?.startsWith('Bearer ')) {
+      rawToken = authHeader.slice(7).trim();
+    } else if (req.cookies?.[SESSION_COOKIE]) {
+      rawToken = String(req.cookies[SESSION_COOKIE]);
+      viaCookie = true;
+    }
+    if (rawToken && rawToken.length >= 16) {
+      const tokenHash = sha256Hex(rawToken);
+      const sess = [...store.sessions.values()].find((s) => s.tokenHash === tokenHash);
+      if (sess) {
+        if (sess.expiresAt <= Date.now()) {
+          store.sessions.delete(sess.id);
+        } else {
+          const user = store.users.get(sess.userId);
+          if (user) {
+            req.user = user;
+            req.sessionId = sess.id;
+            req.authViaCookie = viaCookie;
+            if (Date.now() - sess.lastUsedAt > 3600_000) sess.lastUsedAt = Date.now();
+          }
+        }
+      }
+    }
+    next();
+  });
+
+  // CSRF defense for state-changing cookie-authenticated requests
+  const csrfGuard = (req: Request, _res: Response, next: NextFunction) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+    if (!req.authViaCookie) return next();
+    const xReq = req.headers['x-requested-with'];
+    if (xReq === 'HeritageAR') return next();
+    const origin = req.headers.origin;
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    if (origin && host) {
+      try {
+        if (new URL(origin).host === host) return next();
+      } catch {
+        // reject below
+      }
+    }
+    return next(new AppError(403, 'FORBIDDEN', 'CSRF verification failed for cookie-authenticated mutation.'));
+  };
+
+  const requireAuth = (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return next(new AppError(401, 'UNAUTHENTICATED', 'Authentication required.'));
+    }
+    return next();
+  };
+
+  const requireRole = (allowed: readonly Role[]) => (req: Request, _res: Response, next: NextFunction) => {
+    if (!req.user) return next(new AppError(401, 'UNAUTHENTICATED', 'Authentication required.'));
+    if (!allowed.includes(req.user.role)) {
+      return next(new AppError(403, 'FORBIDDEN', 'Insufficient role for this action.'));
+    }
+    return next();
+  };
+
+  const issueSession = (res: Response, req: Request, userId: string): string => {
+    const rawToken = generateOpaqueToken(32);
+    const ttlHours = Math.max(1, Number(process.env.SESSION_TTL_HOURS ?? 168));
+    const sess = {
+      id: `ses-${crypto.randomUUID().slice(0, 12)}`,
+      tokenHash: sha256Hex(rawToken),
+      userId,
+      expiresAt: Date.now() + ttlHours * 3600_000,
+      lastUsedAt: Date.now(),
+      userAgent: req.headers['user-agent']?.slice(0, 200) ?? null,
+      ipHash: hashIp(req.ip),
+    };
+    store.sessions.set(sess.id, sess);
+    const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; Max-Age=${ttlHours * 3600}; SameSite=${isHttps ? 'None; Secure; Partitioned' : 'Lax'}`,
+    );
+    return rawToken;
+  };
+
+  const clearSessionCookie = (res: Response) => {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=None; Secure; Partitioned`,
+    );
+  };
+
+  // Rate limiters
+  const apiLimiter = createRateLimiter(300, 60_000);
+  const authLimiter = createRateLimiter(25, 15 * 60_000);
+  const assistantLimiter = createRateLimiter(20, 60_000);
+  const submissionLimiter = createRateLimiter(12, 60 * 60_000);
+
+  // Liveness health check
+  app.get('/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'heritage-ar-api' });
+  });
+
+  const api = express.Router();
+  api.use(apiLimiter);
+  api.use(csrfGuard);
+
+  api.get('/health', (_req, res) => {
+    const publicCams = store.getPublicCameras();
+    const publicLocs = [...store.locations.values()].filter((l) => !l.quarantine).length;
+    res.json({
+      status: 'ok',
+      db: 'ok (seeded store)',
+      locations: publicLocs,
+      authorizedCameras: publicCams.length,
+      arStudies: store.arExperiences.size,
+      aiMode: (process.env.AI_PROVIDER ?? 'none').toLowerCase() !== 'none' && process.env.AI_API_KEY ? 'configured' : 'extractive_fallback',
+    });
+  });
+
+  // ===== AUTH =====
+  api.get('/auth/bootstrap-status', (_req, res) => {
+    res.json({ adminClaimed: store.hasAdmin() });
+  });
+
+  api.post('/auth/admin-bootstrap', authLimiter, async (req, res, next) => {
+    try {
+      if (store.hasAdmin()) {
+        throw new AppError(409, 'CONFLICT', 'Administrator account is already configured.');
+      }
+      const input = parseBody(adminBootstrapSchema, req.body);
+      const email = input.email.toLowerCase();
+      if ([...store.users.values()].some((u) => u.email === email)) {
+        throw new AppError(409, 'CONFLICT', 'Email is already registered.');
+      }
+      const id = `usr-${crypto.randomUUID().slice(0, 10)}`;
+      const user: StoredUser = {
+        id,
+        email,
+        passwordHash: await hashPassword(input.password),
+        displayName: input.displayName || 'Lead Curator',
+        role: 'SUPER_ADMIN',
+        preferredLanguage: 'en',
+        createdAt: new Date().toISOString(),
+      };
+      store.users.set(id, user);
+      store.markAdminClaimed();
+      const token = issueSession(res, req, user.id);
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'auth.admin_bootstrapped',
+        entityType: 'User',
+        entityId: user.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ user: store.toUserDTO(user), token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post('/auth/register', authLimiter, async (req, res, next) => {
+    try {
+      const input = parseBody(registerSchema, req.body);
+      const email = input.email.toLowerCase();
+      if ([...store.users.values()].some((u) => u.email === email)) {
+        throw new AppError(409, 'CONFLICT', 'An account with this email already exists.');
+      }
+      const id = `usr-${crypto.randomUUID().slice(0, 10)}`;
+      const user: StoredUser = {
+        id,
+        email,
+        passwordHash: await hashPassword(input.password),
+        displayName: input.displayName || email.split('@')[0],
+        role: 'USER',
+        preferredLanguage: input.preferredLanguage ?? 'en',
+        createdAt: new Date().toISOString(),
+      };
+      store.users.set(id, user);
+      const token = issueSession(res, req, user.id);
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'auth.register',
+        entityType: 'User',
+        entityId: user.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ user: store.toUserDTO(user), token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post('/auth/login', authLimiter, async (req, res, next) => {
+    try {
+      const input = parseBody(loginSchema, req.body);
+      const email = input.email.toLowerCase();
+      const user = [...store.users.values()].find((u) => u.email === email);
+      if (!user) {
+        await verifyDummyPassword(input.password); // Constant-time anti-enumeration
+        throw new AppError(401, 'UNAUTHENTICATED', 'Invalid email or password');
+      }
+      const ok = await verifyPassword(input.password, user.passwordHash);
+      if (!ok) {
+        throw new AppError(401, 'UNAUTHENTICATED', 'Invalid email or password');
+      }
+      const token = issueSession(res, req, user.id);
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'auth.login',
+        entityType: 'User',
+        entityId: user.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.json({ user: store.toUserDTO(user), token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post('/auth/logout', (req, res) => {
+    if (req.sessionId) store.sessions.delete(req.sessionId);
+    if (req.user) {
+      store.writeAudit({
+        actorId: req.user.id,
+        actorEmail: req.user.email,
+        action: 'auth.logout',
+        entityType: 'User',
+        entityId: req.user.id,
+        ipHash: hashIp(req.ip),
+      });
+    }
+    clearSessionCookie(res);
+    res.status(204).end();
+  });
+
+  api.get('/auth/me', requireAuth, (req, res) => {
+    res.json({ user: store.toUserDTO(req.user!) });
+  });
+
+  api.patch('/auth/me', requireAuth, (req, res, next) => {
+    try {
+      const input = parseBody(profileUpdateSchema, req.body);
+      const user = req.user!;
+      if (input.displayName !== undefined) user.displayName = input.displayName;
+      if (input.preferredLanguage !== undefined) user.preferredLanguage = input.preferredLanguage;
+      res.json({ user: store.toUserDTO(user) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post('/auth/change-password', requireAuth, async (req, res, next) => {
+    try {
+      const input = parseBody(changePasswordSchema, req.body);
+      const user = req.user!;
+      if (!(await verifyPassword(input.currentPassword, user.passwordHash))) {
+        throw new AppError(400, 'BAD_REQUEST', 'Current password is incorrect.');
+      }
+      user.passwordHash = await hashPassword(input.newPassword);
+      for (const [id, sess] of store.sessions.entries()) {
+        if (sess.userId === user.id && id !== req.sessionId) {
+          store.sessions.delete(id);
+        }
+      }
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'auth.password_changed',
+        entityType: 'User',
+        entityId: user.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post('/auth/forgot-password', authLimiter, (req, res, next) => {
+    try {
+      const input = parseBody(forgotPasswordSchema, req.body);
+      const email = input.email.toLowerCase();
+      const user = [...store.users.values()].find((u) => u.email === email);
+      if (user) {
+        // Invalidate previous unused tokens
+        for (const rt of store.resetTokens.values()) {
+          if (rt.userId === user.id && !rt.usedAt) rt.usedAt = new Date().toISOString();
+        }
+        const raw = generateOpaqueToken(24);
+        const rtId = `rst-${crypto.randomUUID().slice(0, 10)}`;
+        store.resetTokens.set(rtId, {
+          id: rtId,
+          userId: user.id,
+          tokenHash: sha256Hex(raw),
+          expiresAt: Date.now() + 3600_000,
+          usedAt: null,
+          createdAt: new Date().toISOString(),
+        });
+        if (process.env.NODE_ENV !== 'production') {
+          store.devInbox.unshift({
+            id: `mail-${crypto.randomUUID().slice(0, 8)}`,
+            to: user.email,
+            subject: 'HeritageAR Password Reset Token (local preview capture)',
+            resetToken: raw,
+            createdAt: new Date().toISOString(),
+          });
+          if (store.devInbox.length > 20) store.devInbox.pop();
+        }
+        store.writeAudit({
+          actorId: user.id,
+          actorEmail: user.email,
+          action: 'auth.password_reset_requested',
+          entityType: 'User',
+          entityId: user.id,
+          ipHash: hashIp(req.ip),
+        });
+      }
+      res.status(202).json({
+        message: 'If an account matches that email, a password reset instruction has been queued.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Non-production mail capture inbox for testing password reset flows locally
+  api.get('/auth/dev-inbox', (req, res, next) => {
+    if (process.env.NODE_ENV === 'production') {
+      return next(new AppError(404, 'NOT_FOUND', 'Not found'));
+    }
+    const email = typeof req.query.email === 'string' ? req.query.email.toLowerCase() : undefined;
+    const items = email ? store.devInbox.filter((m) => m.to === email) : store.devInbox;
+    return res.json({ messages: items.slice(0, 5) });
+  });
+
+  api.post('/auth/reset-password', authLimiter, async (req, res, next) => {
+    try {
+      const input = parseBody(resetPasswordSchema, req.body);
+      const tokenHash = sha256Hex(input.token);
+      const rt = [...store.resetTokens.values()].find((t) => t.tokenHash === tokenHash);
+      if (!rt || rt.usedAt || rt.expiresAt <= Date.now()) {
+        throw new AppError(400, 'BAD_REQUEST', 'Invalid or expired reset token.');
+      }
+      const user = store.users.get(rt.userId);
+      if (!user) throw new AppError(400, 'BAD_REQUEST', 'Invalid reset token.');
+      rt.usedAt = new Date().toISOString();
+      user.passwordHash = await hashPassword(input.newPassword);
+      for (const [id, sess] of store.sessions.entries()) {
+        if (sess.userId === user.id) store.sessions.delete(id);
+      }
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'auth.password_reset_completed',
+        entityType: 'User',
+        entityId: user.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Self-service GDPR/KVKK data export (fixes PRIVACY.md gap!)
+  api.get('/auth/export', requireAuth, (req, res) => {
+    const u = req.user!;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      account: store.toUserDTO(u),
+      bookmarks: store.bookmarks
+        .filter((b) => b.userId === u.id)
+        .map((b) => ({
+          createdAt: b.createdAt,
+          location: store.locations.get(b.locationId)?.officialName ?? b.locationId,
+        })),
+      quests: store.getQuestsForUser(u.id).filter((q) => q.progress.status !== 'NOT_STARTED'),
+      quizResults: store.quizResults.filter((r) => r.userId === u.id),
+      achievements: store.getAchievementsForUser(u.id).filter((a) => a.earned),
+      submissions: [...store.submissions.values()]
+        .filter((s) => s.userId === u.id)
+        .map((s) => store.mapSubmissionDTO(s)),
+      notifications: store.getNotificationsForUser(u.id),
+    };
+    res.setHeader('Content-Disposition', 'attachment; filename="heritage-ar-data-export.json"');
+    res.json(payload);
+  });
+
+  // Account deletion WITH anonymized audit entry (fixes SECURITY.md / ROADMAP.md gap!)
+  api.delete('/auth/account', requireAuth, async (req, res, next) => {
+    try {
+      const input = parseBody(deleteAccountSchema, req.body);
+      const user = req.user!;
+      if (!(await verifyPassword(input.password, user.passwordHash))) {
+        throw new AppError(400, 'BAD_REQUEST', 'Password confirmation failed.');
+      }
+      store.writeAudit({
+        actorId: null,
+        actorEmail: null,
+        action: 'auth.account_deleted',
+        entityType: 'User',
+        entityId: sha256Hex(user.id).slice(0, 16),
+        metadata: { anonymized: true },
+        ipHash: hashIp(req.ip),
+      });
+      store.users.delete(user.id);
+      for (const [id, sess] of store.sessions.entries()) {
+        if (sess.userId === user.id) store.sessions.delete(id);
+      }
+      for (let i = store.bookmarks.length - 1; i >= 0; i -= 1) {
+        if (store.bookmarks[i].userId === user.id) store.bookmarks.splice(i, 1);
+      }
+      for (const [k, p] of store.questProgress.entries()) {
+        if (p.userId === user.id) store.questProgress.delete(k);
+      }
+      for (const [id, s] of store.submissions.entries()) {
+        if (s.userId === user.id) store.submissions.delete(id);
+      }
+      clearSessionCookie(res);
+      res.status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ===== LOCATIONS, MAP, SEARCH, CAMERAS =====
+  api.get('/locations/categories', (_req, res) => {
+    const counts = new Map<string, number>();
+    for (const l of store.locations.values()) {
+      if (l.quarantine) continue;
+      counts.set(l.category, (counts.get(l.category) ?? 0) + 1);
+    }
+    const categories = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([slug, count]) => ({ slug, count }));
+    res.json({ categories });
+  });
+
+  api.get('/locations/nearby', (req, res, next) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      const radiusKm = Math.min(200, Math.max(0.05, Number(req.query.radiusKm ?? 10)));
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit ?? 20)));
+      const lang = parseLang(req.query.lang);
+      const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid lat and lng query parameters are required.');
+      }
+      const items = [...store.locations.values()]
+        .filter((l) => !l.quarantine && (!category || l.category === category))
+        .map((l) => ({ l, distanceKm: haversineKm(lat, lng, l.latitude, l.longitude) }))
+        .filter((x) => x.distanceKm <= radiusKm)
+        .sort((a, b) => a.distanceKm - b.distanceKm)
+        .slice(0, limit)
+        .map((x) => store.getLocationSummary(x.l, lang, x.distanceKm));
+      res.json({ items, radiusKm });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/locations/bbox', (req, res, next) => {
+    try {
+      const west = Number(req.query.west);
+      const south = Number(req.query.south);
+      const east = Number(req.query.east);
+      const north = Number(req.query.north);
+      const lang = parseLang(req.query.lang);
+      const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
+      if (![west, south, east, north].every(Number.isFinite)) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid west, south, east, north coordinates are required.');
+      }
+      const items = [...store.locations.values()]
+        .filter(
+          (l) =>
+            !l.quarantine &&
+            (!category || l.category === category) &&
+            l.longitude >= west &&
+            l.longitude <= east &&
+            l.latitude >= south &&
+            l.latitude <= north,
+        )
+        .map((l) => store.getLocationSummary(l, lang));
+      res.json({ items });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/locations', (req, res) => {
+    const limit = Math.min(250, Math.max(1, Number(req.query.limit ?? 120)));
+    const offset = Math.max(0, Number(req.query.offset ?? 0));
+    const lang = parseLang(req.query.lang);
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
+    const city = typeof req.query.city === 'string' && req.query.city ? req.query.city : undefined;
+    const region = typeof req.query.region === 'string' && req.query.region ? req.query.region : undefined;
+    const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : undefined;
+
+    const filtered = [...store.locations.values()].filter((l) => {
+      if (l.quarantine) return false;
+      if (category && l.category !== category) return false;
+      if (city && l.city.toLowerCase() !== city.toLowerCase()) return false;
+      if (region && l.region.toLowerCase() !== region.toLowerCase()) return false;
+      if (period && l.periodSlug !== period) return false;
+      return true;
+    });
+    const items = filtered
+      .slice(offset, offset + limit)
+      .map((l) => store.getLocationSummary(l, lang));
+    res.json({ items, total: filtered.length });
+  });
+
+  api.get('/locations/:id', (req, res, next) => {
+    const loc = store.findLocationByKey(String(req.params.id));
+    if (!loc || loc.quarantine) {
+      return next(new AppError(404, 'NOT_FOUND', 'Location not found.'));
+    }
+    return res.json(store.getLocationDetail(loc, parseLang(req.query.lang)));
+  });
+
+  api.get('/locations/:id/cameras', (req, res, next) => {
+    const loc = store.findLocationByKey(String(req.params.id));
+    if (!loc || loc.quarantine) return next(new AppError(404, 'NOT_FOUND', 'Location not found.'));
+    const radiusKm = Math.min(50, Math.max(0.2, Number(req.query.radiusKm ?? CAMERA_NEARBY_RADIUS_KM)));
+    return res.json(store.getNearbyCameras(loc.latitude, loc.longitude, radiusKm));
+  });
+
+  api.get('/cameras', (req, res) => {
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
+    const cameras = store.getPublicCameras(category);
+    res.json({
+      cameras,
+      total: cameras.length,
+      policy: 'Only active, publisher-authorized, non-offline public camera portals are listed.',
+    });
+  });
+
+  api.get('/cameras/nearby', (req, res, next) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      const radiusKm = Math.min(200, Math.max(0.05, Number(req.query.radiusKm ?? CAMERA_NEARBY_RADIUS_KM)));
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit ?? 20)));
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid lat and lng query parameters are required.');
+      }
+      res.json(store.getNearbyCameras(lat, lng, radiusKm, limit));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Live Global District Scanner, Mythology & Weather Enrichment
+  api.get('/world/scan', async (req, res, next) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid lat and lng query parameters are required.');
+      }
+      const dossier = await resolvePlaceByCoords(lat, lng, parseLang(req.query.lang));
+      res.json(dossier);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/resolve', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2 || q.length > 140) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 2 and 140 characters.');
+      }
+      const dossier = await resolvePlaceByQuery(q, parseLang(req.query.lang));
+      if (!dossier) {
+        throw new AppError(404, 'NOT_FOUND', `Could not resolve "${q}" on the global map.`);
+      }
+      res.json(dossier);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/weather', async (req, res, next) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid lat and lng query parameters are required.');
+      }
+      const weather = await fetchLiveWeather(lat, lng);
+      res.json({ weather });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/enrich', async (req, res, next) => {
+    try {
+      const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 140) : '';
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (!title || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        throw new AppError(400, 'BAD_REQUEST', 'title, lat, and lng are required.');
+      }
+      const data = await enrichMonument(title, lat, lng, parseLang(req.query.lang));
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/stats', (_req, res) => {
+    res.json(getGlobalDirectoryStats());
+  });
+
+  api.get('/world/countries', (req, res) => {
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const countries = listGlobalCountries({ region, q });
+    res.json({ countries, total: countries.length });
+  });
+
+  api.get('/world/states', (req, res, next) => {
+    try {
+      const country = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
+      if (!country || country.length !== 2) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter country (2-letter ISO code) is required.');
+      }
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+      const states = listGlobalStates(country, q);
+      res.json({ states, total: states.length, country });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/cities', (req, res) => {
+    const countryCode = typeof req.query.country === 'string' ? req.query.country.trim() : undefined;
+    const stateCode = typeof req.query.state === 'string' ? req.query.state.trim() : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const limit = Number(req.query.limit) || 120;
+    const offset = Number(req.query.offset) || 0;
+    res.json(listGlobalCities({ countryCode, stateCode, region, q, limit, offset }));
+  });
+
+  api.get('/world/place/:id', (req, res, next) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const place = getGlobalCityById(id);
+      if (!place) {
+        throw new AppError(404, 'NOT_FOUND', 'District or city not found in global directory.');
+      }
+      const lang = parseLang(req.query.lang);
+      const nearby = getNearbyGlobalCities(place.lat, place.lng, place.countryCode, place.id, 12);
+      const curatedMatches = [...store.locations.values()]
+        .filter((loc) => !loc.quarantine)
+        .map((loc) => {
+          const distanceKm = Math.round(haversineKm(place.lat, place.lng, loc.latitude, loc.longitude) * 10) / 10;
+          return { ...store.getLocationSummary(loc, lang, distanceKm), distanceKm };
+        })
+        .filter((loc) => loc.distanceKm <= 35)
+        .sort((a, b) => a.distanceKm - b.distanceKm)
+        .slice(0, 6);
+      res.json({ place, nearby, curatedMatches });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/nearby', (req, res, next) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid lat and lng query parameters are required.');
+      }
+      const lang = parseLang(req.query.lang);
+      const country = typeof req.query.country === 'string' && req.query.country.trim() ? req.query.country.trim() : undefined;
+      const nearby = getNearbyGlobalCities(lat, lng, country, undefined, 12);
+      const curatedMatches = [...store.locations.values()]
+        .filter((loc) => !loc.quarantine)
+        .map((loc) => {
+          const distanceKm = Math.round(haversineKm(lat, lng, loc.latitude, loc.longitude) * 10) / 10;
+          return { ...store.getLocationSummary(loc, lang, distanceKm), distanceKm };
+        })
+        .filter((loc) => loc.distanceKm <= 35)
+        .sort((a, b) => a.distanceKm - b.distanceKm)
+        .slice(0, 6);
+      res.json({ nearby, curatedMatches });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/geometry', async (req, res, next) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lng = Number(req.query.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        throw new AppError(400, 'BAD_REQUEST', 'Valid lat and lng query parameters are required.');
+      }
+      const geom = await fetchDistrictGeometry(lat, lng);
+      res.json(geom);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/world/districts', (req, res) => {
+    const region = typeof req.query.region === 'string' && req.query.region.trim() ? req.query.region.trim() : undefined;
+    const q = typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim() : undefined;
+    const limit = Number(req.query.limit) || 240;
+    const offset = Number(req.query.offset) || 0;
+    res.json(queryWorldDistrictsCompat({ region, q, limit, offset }));
+  });
+
+  api.get('/world/search', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2 || q.length > 120) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 2 and 120 characters.');
+      }
+      const results = await searchGlobalPlaces(q, parseLang(req.query.lang));
+      res.json({ results, total: results.length });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Historical Atlas — Figures (15,000+), Civilizations, Living Timeline, Prime Research & News
+  const handleSummary = (_req: Request, res: Response) => {
+    const dir = getGlobalDirectoryStats();
+    const civs = getChronosCivilizations({ limit: 1 });
+    const epochs = listChronosEpochs();
+    const publicCameras = store.getPublicCameras().length;
+    const locationsCount = [...store.locations.values()].filter((l) => !l.quarantine).length;
+    res.json({
+      figures: getFiguresTotalCount(),
+      civilizations: civs.total,
+      epochs: epochs.length,
+      monuments: locationsCount,
+      cameras: publicCameras,
+      countries: dir.countries,
+      states: dir.states,
+      districts: dir.cities,
+    });
+  };
+  api.get('/atlas/summary', handleSummary);
+  api.get('/chronos/summary', handleSummary);
+
+  const handleFigures = (req: Request, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region : undefined;
+    const role = typeof req.query.role === 'string' ? req.query.role : undefined;
+    const epoch = typeof req.query.epoch === 'string' ? req.query.epoch : undefined;
+    const limit = Number(req.query.limit) || 60;
+    const offset = Number(req.query.offset) || 0;
+    res.json(getChronosFigures({ q, region, role, epoch, limit, offset }));
+  };
+  api.get('/figures', handleFigures);
+  api.get('/chronos/figures', handleFigures);
+
+  const handleCivilizations = (req: Request, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const region = typeof req.query.region === 'string' ? req.query.region : undefined;
+    const epoch = typeof req.query.epoch === 'string' ? req.query.epoch : undefined;
+    const limit = Number(req.query.limit) || 300;
+    const offset = Number(req.query.offset) || 0;
+    res.json(getChronosCivilizations({ q, region, epoch, limit, offset }));
+  };
+  api.get('/civilizations', handleCivilizations);
+  api.get('/chronos/civilizations', handleCivilizations);
+
+  const handleTimeline = (req: Request, res: Response) => {
+    const yearParam = Number(req.query.year);
+    const year = Number.isFinite(yearParam) ? yearParam : 1453;
+    res.json(getTimelineSnapshot(year));
+  };
+  api.get('/timeline', handleTimeline);
+  api.get('/chronos/timeline', handleTimeline);
+
+  const handleWikiSummary = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+      if (title.length < 2 || title.length > 160) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter title must be between 2 and 160 characters.');
+      }
+      const data = await fetchChronosWikiSummary(title, parseLang(req.query.lang));
+      res.json({ article: data });
+    } catch (err) {
+      next(err);
+    }
+  };
+  api.get('/wiki/summary', handleWikiSummary);
+  api.get('/chronos/wiki', handleWikiSummary);
+
+  api.get('/wiki/search', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2 || q.length > 140) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 2 and 140 characters.');
+      }
+      const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 20);
+      const items = await searchWikiLive(q, parseLang(req.query.lang), limit);
+      res.json({ items, total: items.length });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/research', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2 || q.length > 140) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 2 and 140 characters.');
+      }
+      const result = await runPrimeResearch(q, parseLang(req.query.lang), store);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  const handleNews = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const region = typeof req.query.region === 'string' ? req.query.region : undefined;
+      const data = await fetchWorldMonitorNews({ q, region });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  };
+  api.get('/news', handleNews);
+  api.get('/monitor/news', handleNews);
+
+  api.get('/search', (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (!q || q.length > 120) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 1 and 120 characters.');
+      }
+      const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
+      const city = typeof req.query.city === 'string' && req.query.city ? req.query.city : undefined;
+      const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : undefined;
+      const lang = parseLang(req.query.lang);
+      res.json(store.searchLocations(q, { category, city, period }, lang));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ===== ASSISTANT =====
+  api.post('/assistant/ask', assistantLimiter, async (req, res, next) => {
+    try {
+      const input = parseBody(assistantAskSchema, req.body);
+      const answer = await askAssistant(store, input);
+      res.json(answer);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ===== EXPLORATION: QUESTS, QUIZZES, BOOKMARKS, NOTIFICATIONS =====
+  api.get('/quests', (req, res) => {
+    res.json({ quests: store.getQuestsForUser(req.user?.id) });
+  });
+
+  api.post('/quests/:id/progress', requireAuth, (req, res, next) => {
+    try {
+      const quest = store.quests.get(String(req.params.id));
+      if (!quest) throw new AppError(404, 'NOT_FOUND', 'Quest not found.');
+      const { stepIndex } = parseBody(questProgressSchema, req.body);
+      if (stepIndex >= quest.steps.length) {
+        throw new AppError(400, 'BAD_REQUEST', 'Step index out of range.');
+      }
+      const key = `${req.user!.id}:${quest.id}`;
+      const existing = store.questProgress.get(key) ?? {
+        userId: req.user!.id,
+        questId: quest.id,
+        status: 'IN_PROGRESS' as const,
+        completedSteps: [],
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      };
+      if (!existing.completedSteps.includes(stepIndex)) {
+        existing.completedSteps.push(stepIndex);
+        existing.completedSteps.sort((a, b) => a - b);
+      }
+      if (existing.completedSteps.length >= quest.steps.length) {
+        existing.status = 'COMPLETED';
+        existing.completedAt = existing.completedAt ?? new Date().toISOString();
+        store.pushNotification(
+          req.user!.id,
+          'QUEST_COMPLETED',
+          `Quest completed: ${quest.title}`,
+          `You completed all ${quest.steps.length} stops and unlocked "${quest.reward}".`,
+        );
+      } else {
+        existing.status = 'IN_PROGRESS';
+      }
+      store.questProgress.set(key, existing);
+      store.evaluateAchievements(req.user!.id);
+      res.json({
+        questId: quest.id,
+        status: existing.status,
+        completedSteps: existing.completedSteps,
+        completedAt: existing.completedAt,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Never leak correctIndex or explanation before submission!
+  api.get('/quizzes', (_req, res) => {
+    res.json({
+      quizzes: [...store.quizzes.values()].map((q) => ({
+        id: q.id,
+        title: q.title,
+        description: q.description,
+        questionCount: q.questions.length,
+        locationSlug: q.locationSlug,
+      })),
+    });
+  });
+
+  api.get('/quizzes/:id', (req, res, next) => {
+    const q = store.quizzes.get(String(req.params.id));
+    if (!q) return next(new AppError(404, 'NOT_FOUND', 'Quiz not found.'));
+    return res.json({
+      id: q.id,
+      title: q.title,
+      description: q.description,
+      questionCount: q.questions.length,
+      locationSlug: q.locationSlug,
+      questions: q.questions.map((item) => ({
+        id: item.id,
+        question: item.question,
+        options: item.options,
+      })),
+    });
+  });
+
+  api.post('/quizzes/:id/submit', (req, res, next) => {
+    try {
+      const q = store.quizzes.get(String(req.params.id));
+      if (!q) throw new AppError(404, 'NOT_FOUND', 'Quiz not found.');
+      const { answers } = parseBody(quizSubmitSchema, req.body);
+      if (answers.length !== q.questions.length) {
+        throw new AppError(400, 'BAD_REQUEST', `Expected ${q.questions.length} answers.`);
+      }
+      let score = 0;
+      const review = q.questions.map((item, idx) => {
+        const selectedIndex = answers[idx];
+        const correct = selectedIndex === item.correctIndex;
+        if (correct) score += 1;
+        const src = store.sources.get(item.sourceId);
+        return {
+          questionId: item.id,
+          selectedIndex,
+          correctIndex: item.correctIndex,
+          correct,
+          explanation: item.explanation,
+          sourceLabel: src ? `${src.title} (${src.publisher})` : 'HeritageAR citation',
+          sourceUrl: src?.url ?? null,
+        };
+      });
+      if (req.user) {
+        store.quizResults.push({
+          id: `qr-${crypto.randomUUID().slice(0, 10)}`,
+          quizId: q.id,
+          userId: req.user.id,
+          score,
+          total: q.questions.length,
+          answers,
+          completedAt: new Date().toISOString(),
+        });
+        store.evaluateAchievements(req.user.id);
+      }
+      res.json({ quizId: q.id, score, total: q.questions.length, review });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/achievements', requireAuth, (req, res) => {
+    res.json({ achievements: store.getAchievementsForUser(req.user!.id) });
+  });
+
+  api.get('/notifications', requireAuth, (req, res) => {
+    res.json({ notifications: store.getNotificationsForUser(req.user!.id) });
+  });
+
+  api.post('/notifications/read-all', requireAuth, (req, res) => {
+    const now = new Date().toISOString();
+    for (const n of store.notifications) {
+      if (n.userId === req.user!.id && !n.readAt) n.readAt = now;
+    }
+    res.status(204).end();
+  });
+
+  api.post('/notifications/:id/read', requireAuth, (req, res, next) => {
+    const n = store.notifications.find((item) => item.id === req.params.id && item.userId === req.user!.id);
+    if (!n) return next(new AppError(404, 'NOT_FOUND', 'Notification not found.'));
+    n.readAt = new Date().toISOString();
+    return res.status(204).end();
+  });
+
+  // ===== BOOKMARKS =====
+  api.get('/me/bookmarks', requireAuth, (req, res) => {
+    const lang = parseLang(req.query.lang);
+    const items = store.bookmarks
+      .filter((b) => b.userId === req.user!.id)
+      .map((b) => {
+        const loc = store.locations.get(b.locationId);
+        if (!loc || loc.quarantine) return null;
+        return {
+          id: b.id,
+          createdAt: b.createdAt,
+          location: store.getLocationSummary(loc, lang),
+        };
+      })
+      .filter(Boolean);
+    res.json({ bookmarks: items });
+  });
+
+  api.post('/me/bookmarks', requireAuth, (req, res, next) => {
+    try {
+      const locationId = typeof req.body?.locationId === 'string' ? req.body.locationId : '';
+      const loc = store.findLocationByKey(locationId);
+      if (!loc || loc.quarantine) throw new AppError(404, 'NOT_FOUND', 'Location not found.');
+      if (store.bookmarks.some((b) => b.userId === req.user!.id && b.locationId === loc.id)) {
+        throw new AppError(409, 'CONFLICT', 'Location is already bookmarked.');
+      }
+      store.bookmarks.unshift({
+        id: `bm-${crypto.randomUUID().slice(0, 10)}`,
+        userId: req.user!.id,
+        locationId: loc.id,
+        createdAt: new Date().toISOString(),
+      });
+      store.evaluateAchievements(req.user!.id);
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.delete('/me/bookmarks/:locationId', requireAuth, (req, res, next) => {
+    const loc = store.findLocationByKey(String(req.params.locationId));
+    const targetId = loc?.id ?? String(req.params.locationId);
+    const idx = store.bookmarks.findIndex((b) => b.userId === req.user!.id && b.locationId === targetId);
+    if (idx === -1) return next(new AppError(404, 'NOT_FOUND', 'Bookmark not found.'));
+    store.bookmarks.splice(idx, 1);
+    return res.status(204).end();
+  });
+
+  // ===== SUBMISSIONS =====
+  api.post('/submissions', requireAuth, submissionLimiter, (req, res, next) => {
+    try {
+      const input = parseBody(submissionCreateSchema, req.body);
+      if (input.locationId && !store.findLocationByKey(input.locationId)) {
+        throw new AppError(400, 'BAD_REQUEST', 'Referenced location does not exist.');
+      }
+      const id = `sub-${crypto.randomUUID().slice(0, 10)}`;
+      const loc = input.locationId ? store.findLocationByKey(input.locationId) : undefined;
+      const sub = {
+        id,
+        userId: req.user!.id,
+        locationId: loc?.id ?? null,
+        type: input.type,
+        title: input.title,
+        description: input.description,
+        sourceUrl: input.sourceUrl ?? null,
+        sourceName: input.sourceName || null,
+        rightsConfirmed: true,
+        status: 'PENDING' as const,
+        reviewerId: null,
+        reviewNotes: null,
+        promotedTo: null,
+        createdAt: new Date().toISOString(),
+        reviewedAt: null,
+      };
+      store.submissions.set(id, sub);
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'submission.created',
+        entityType: 'UserSubmission',
+        entityId: id,
+        metadata: { type: sub.type, locationId: sub.locationId },
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ submission: store.mapSubmissionDTO(sub) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/submissions/mine', requireAuth, (req, res) => {
+    const items = [...store.submissions.values()]
+      .filter((s) => s.userId === req.user!.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((s) => store.mapSubmissionDTO(s));
+    res.json({ submissions: items });
+  });
+
+  // ===== ADMIN AREA =====
+  const admin = express.Router();
+  admin.use(requireRole(ADMIN_ROLES));
+
+  admin.get('/stats', (_req, res) => {
+    const locs = [...store.locations.values()];
+    const cams = [...store.cameras.values()];
+    const subs = [...store.submissions.values()];
+    res.json({
+      locations: locs.length,
+      activeLocations: locs.filter((l) => !l.quarantine).length,
+      quarantinedLocations: locs.filter((l) => l.quarantine).length,
+      events: locs.reduce((acc, l) => acc + l.events.length, 0),
+      claims: locs.reduce((acc, l) => acc + l.claims.length, 0),
+      sources: store.sources.size,
+      totalCameras: cams.length,
+      authorizedPublicCameras: cams.filter((c) => c.active && c.authorizationState === 'AUTHORIZED' && c.lastKnownStatus !== 'OFFLINE').length,
+      pendingCameras: cams.filter((c) => c.authorizationState === 'PENDING_REVIEW').length,
+      arModels: store.arModels.size,
+      arExperiences: store.arExperiences.size,
+      pendingSubmissions: subs.filter((s) => s.status === 'PENDING').length,
+      users: store.users.size,
+      auditEntries: store.auditLogs.length,
+    });
+  });
+
+  admin.get('/audit-logs', (req, res) => {
+    const limit = Number(req.query.limit ?? 50);
+    const offset = Number(req.query.offset ?? 0);
+    const action = typeof req.query.action === 'string' ? req.query.action : undefined;
+    res.json(store.getAuditLogs({ limit, offset, action }));
+  });
+
+  admin.get('/locations', (_req, res) => {
+    const items = [...store.locations.values()].map((l) => ({
+      ...store.getLocationSummary(l, 'en'),
+      quarantine: l.quarantine,
+    }));
+    res.json({ items });
+  });
+
+  admin.post('/locations', requireRole(CONTENT_WRITER_ROLES), (req, res, next) => {
+    try {
+      const input = parseBody(locationCreateSchema, req.body);
+      if (store.findLocationByKey(input.slug)) {
+        throw new AppError(409, 'CONFLICT', 'A location with this slug already exists.');
+      }
+      const id = `loc-${crypto.randomUUID().slice(0, 8)}`;
+      const now = new Date().toISOString();
+      const loc = {
+        id,
+        slug: input.slug,
+        accessionCode: `HAR-CUS-${String(store.locations.size + 1).padStart(3, '0')}`,
+        officialName: input.officialName,
+        altNames: input.altNames,
+        historicalNames: input.historicalNames,
+        description: input.description,
+        city: input.city,
+        region: input.region,
+        country: input.country,
+        address: input.address,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        elevationM: null,
+        category: input.category,
+        periodSlug: input.periodSlug,
+        periodLabel: input.periodLabel,
+        constructionDateText: input.constructionDateText,
+        datePrecision: input.datePrecision,
+        currentCondition: input.currentCondition,
+        historicalSignificance: input.historicalSignificance || input.description.slice(0, 140),
+        verificationStatus: input.verificationStatus,
+        confidence: input.confidence,
+        wikidataId: input.wikidataId ?? null,
+        wikipediaUrl: input.wikipediaUrl ?? null,
+        thumbnailUrl: null,
+        quarantine: false,
+        lastVerifiedAt: now,
+        updatedAt: now,
+        translations: {
+          en: {
+            name: input.officialName,
+            description: input.description,
+            historicalSignificance: input.historicalSignificance || input.description.slice(0, 140),
+            periodLabel: input.periodLabel,
+          },
+          tr: {
+            name: input.officialName,
+            description: input.description,
+            historicalSignificance: input.historicalSignificance || input.description.slice(0, 140),
+            periodLabel: input.periodLabel,
+          },
+          ar: {
+            name: input.officialName,
+            description: input.description,
+            historicalSignificance: input.historicalSignificance || input.description.slice(0, 140),
+            periodLabel: input.periodLabel,
+          },
+        },
+        presentInfo: {
+          presentName: input.officialName,
+          accessibility: 'Verify locally before visiting.',
+          openingHours: 'Check official site notices.',
+          restorationStatus: input.currentCondition,
+          visitorInfo: 'Curator-submitted entry.',
+          recentUpdates: 'Added via HeritageAR Editorial Console.',
+          officialUrl: input.wikipediaUrl ?? null,
+        },
+        events: [],
+        claims: [],
+        media: [],
+        comparisons: [],
+      };
+      store.locations.set(id, loc);
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'location.created',
+        entityType: 'Location',
+        entityId: id,
+        metadata: { slug: loc.slug },
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ location: store.getLocationSummary(loc) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  admin.post('/locations/:id/quarantine', requireRole(SYSTEM_ADMIN_ROLES), (req, res, next) => {
+    const loc = store.findLocationByKey(String(req.params.id));
+    if (!loc) return next(new AppError(404, 'NOT_FOUND', 'Location not found.'));
+    loc.quarantine = true;
+    store.writeAudit({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'location.quarantined',
+      entityType: 'Location',
+      entityId: loc.id,
+      ipHash: hashIp(req.ip),
+    });
+    return res.status(204).end();
+  });
+
+  admin.post('/locations/:id/restore', requireRole(SYSTEM_ADMIN_ROLES), (req, res, next) => {
+    const loc = store.findLocationByKey(String(req.params.id));
+    if (!loc) return next(new AppError(404, 'NOT_FOUND', 'Location not found.'));
+    loc.quarantine = false;
+    store.writeAudit({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'location.restored',
+      entityType: 'Location',
+      entityId: loc.id,
+      ipHash: hashIp(req.ip),
+    });
+    return res.status(204).end();
+  });
+
+  // Admin Camera Governance
+  admin.get('/cameras', (_req, res) => {
+    const list = [...store.cameras.values()].map((c) => ({
+      ...store.mapCameraDTO(c),
+      active: c.active,
+      verificationNotes: c.verificationNotes,
+      verifiedBy: c.verifiedBy,
+    }));
+    res.json({ cameras: list });
+  });
+
+  admin.post('/cameras', requireRole(CAMERA_MANAGER_ROLES), (req, res, next) => {
+    try {
+      if (req.body?.authorizationState === 'AUTHORIZED') {
+        throw new AppError(
+          400,
+          'BAD_REQUEST',
+          'New cameras cannot be created as AUTHORIZED. Independent admin authorization with notes is required.',
+        );
+      }
+      const input = parseBody(cameraCreateSchema, req.body);
+      const id = `cam-${crypto.randomUUID().slice(0, 8)}`;
+      const loc = input.locationId ? store.findLocationByKey(input.locationId) : undefined;
+      const cam = {
+        id,
+        locationId: loc?.id ?? null,
+        name: input.name,
+        publisher: input.publisher,
+        publisherWebsite: input.publisherWebsite,
+        category: input.category,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        viewerPageUrl: input.viewerPageUrl,
+        streamUrl: input.streamUrl ?? null,
+        streamType: input.streamType,
+        embeddable: input.embeddable,
+        accessConditions: input.accessConditions,
+        license: input.license,
+        coverage: input.coverage,
+        authorizationState: input.authorizationState,
+        lastKnownStatus: 'NOT_VERIFIED' as const,
+        active: true,
+        verificationNotes: input.verificationNotes,
+        verifiedBy: null,
+        lastVerifiedAt: null,
+        lastCheckedAt: null,
+      };
+      store.cameras.set(id, cam);
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'camera.created',
+        entityType: 'CameraSource',
+        entityId: id,
+        metadata: { authorizationState: cam.authorizationState, publisher: cam.publisher },
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ id, authorizationState: cam.authorizationState });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  admin.patch('/cameras/:id', requireRole(CAMERA_MANAGER_ROLES), (req, res, next) => {
+    try {
+      const cam = store.cameras.get(String(req.params.id));
+      if (!cam) throw new AppError(404, 'NOT_FOUND', 'Camera not found.');
+      const input = parseBody(cameraUpdateSchema, req.body);
+      Object.assign(cam, input);
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'camera.updated',
+        entityType: 'CameraSource',
+        entityId: cam.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.json({ camera: store.mapCameraDTO(cam) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  admin.delete('/cameras/:id', requireRole(CAMERA_MANAGER_ROLES), (req, res, next) => {
+    const cam = store.cameras.get(String(req.params.id));
+    if (!cam) return next(new AppError(404, 'NOT_FOUND', 'Camera not found.'));
+    cam.active = false;
+    cam.authorizationState = 'REVOKED';
+    cam.lastKnownStatus = 'NOT_VERIFIED';
+    store.writeAudit({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'camera.revoked',
+      entityType: 'CameraSource',
+      entityId: cam.id,
+      ipHash: hashIp(req.ip),
+    });
+    return res.status(204).end();
+  });
+
+  // Strict separation of duties: only SYSTEM_ADMIN_ROLES can authorize
+  admin.patch('/cameras/:id/authorization', requireRole(SYSTEM_ADMIN_ROLES), (req, res, next) => {
+    try {
+      const cam = store.cameras.get(String(req.params.id));
+      if (!cam) throw new AppError(404, 'NOT_FOUND', 'Camera not found.');
+      const input = parseBody(cameraAuthorizationSchema, req.body);
+      if (input.authorizationState === 'AUTHORIZED' && !input.notes?.trim()) {
+        throw new AppError(400, 'BAD_REQUEST', 'Non-blank verification notes are required to authorize a camera.');
+      }
+      cam.authorizationState = input.authorizationState;
+      if (input.notes) cam.verificationNotes = input.notes;
+      cam.lastVerifiedAt = new Date().toISOString();
+      cam.verifiedBy = req.user!.email;
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: `camera.authorization.${input.authorizationState.toLowerCase()}`,
+        entityType: 'CameraSource',
+        entityId: cam.id,
+        metadata: { notes: input.notes ?? null },
+        ipHash: hashIp(req.ip),
+      });
+      res.json({
+        id: cam.id,
+        authorizationState: cam.authorizationState,
+        lastVerifiedAt: cam.lastVerifiedAt,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  admin.get('/cameras/:id/health', (req, res, next) => {
+    const cam = store.cameras.get(String(req.params.id));
+    if (!cam) return next(new AppError(404, 'NOT_FOUND', 'Camera not found.'));
+    const history = store.cameraHealthChecks.get(cam.id) ?? [];
+    return res.json({ history: history.slice(0, 50) });
+  });
+
+  // Hardened SSRF-safe check with manual redirect re-validation
+  admin.post('/cameras/:id/check', requireRole(CAMERA_MANAGER_ROLES), async (req, res, next) => {
+    try {
+      const cam = store.cameras.get(String(req.params.id));
+      if (!cam) throw new AppError(404, 'NOT_FOUND', 'Camera not found.');
+      const timeoutMs = Math.min(15000, Math.max(1500, Number(process.env.CAMERA_CHECK_TIMEOUT_MS ?? 8000)));
+      let status: 'AVAILABLE' | 'TEMPORARILY_UNAVAILABLE' | 'OFFLINE' = 'OFFLINE';
+      let httpStatus: number | null = null;
+      let latencyMs = 0;
+      let note = '';
+
+      try {
+        const result = await safeFetchExternalPage(cam.viewerPageUrl, timeoutMs, 3);
+        httpStatus = result.status;
+        latencyMs = result.latencyMs;
+        if (result.status >= 200 && result.status < 300) {
+          status = 'AVAILABLE';
+          note = `Publisher page responded HTTP ${result.status} (${result.redirectsFollowed} redirect hop(s) validated).`;
+        } else if (result.status === 429 || result.status >= 500) {
+          status = 'TEMPORARILY_UNAVAILABLE';
+          note = `Publisher page returned HTTP ${result.status}.`;
+        } else {
+          status = 'OFFLINE';
+          note = `Publisher page returned HTTP ${result.status}.`;
+        }
+      } catch (err) {
+        status = 'OFFLINE';
+        note = err instanceof Error ? `Reachability check failed: ${err.message}` : 'Network error during check.';
+      }
+
+      const checkedAt = new Date().toISOString();
+      cam.lastKnownStatus = status;
+      cam.lastCheckedAt = checkedAt;
+      const list = store.cameraHealthChecks.get(cam.id) ?? [];
+      list.unshift({
+        id: `hc-${crypto.randomUUID().slice(0, 8)}`,
+        cameraId: cam.id,
+        checkedAt,
+        status,
+        httpStatus,
+        latencyMs,
+        note,
+      });
+      store.cameraHealthChecks.set(cam.id, list.slice(0, 50));
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'camera.checked',
+        entityType: 'CameraSource',
+        entityId: cam.id,
+        metadata: { status, httpStatus },
+        ipHash: hashIp(req.ip),
+      });
+      res.json({ status, httpStatus, latencyMs, note });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin AR models & experiences UI endpoints (closes ROADMAP gap!)
+  admin.get('/ar', (_req, res) => {
+    res.json({
+      models: [...store.arModels.values()],
+      experiences: [...store.arExperiences.values()],
+    });
+  });
+
+  admin.post('/models', requireRole(CONTENT_WRITER_ROLES), (req, res, next) => {
+    try {
+      const input = parseBody(arModelCreateSchema, req.body);
+      const id = `arm-${crypto.randomUUID().slice(0, 8)}`;
+      const model = {
+        id,
+        title: input.title,
+        format: input.format,
+        url: input.url ?? null,
+        creator: input.creator,
+        sourceMaterial: input.sourceMaterial,
+        reconstructionMethod: input.reconstructionMethod,
+        periodLabel: input.periodLabel,
+        architecturalReferences: input.architecturalReferences,
+        estimatedAccuracy: input.estimatedAccuracy,
+        knownUncertainties: input.knownUncertainties,
+        license: input.license,
+        licenseUrl: input.licenseUrl ?? null,
+        version: input.version,
+        verificationStatus: input.verificationStatus,
+      };
+      store.arModels.set(id, model);
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'model.created',
+        entityType: 'ArModel',
+        entityId: id,
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ model });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  admin.post('/locations/:id/ar-experiences', requireRole(CONTENT_WRITER_ROLES), (req, res, next) => {
+    try {
+      const loc = store.findLocationByKey(String(req.params.id));
+      if (!loc) throw new AppError(404, 'NOT_FOUND', 'Location not found.');
+      const input = parseBody(arExperienceCreateSchema, req.body);
+      const model = store.arModels.get(input.modelId);
+      if (!model) throw new AppError(400, 'BAD_REQUEST', 'Referenced AR model does not exist.');
+      const id = `arx-${crypto.randomUUID().slice(0, 8)}`;
+      const exp = {
+        id,
+        locationId: loc.id,
+        title: input.title,
+        periodLabel: input.periodLabel,
+        anchorType: input.anchorType,
+        supportedDevices: input.supportedDevices,
+        verificationStatus: input.verificationStatus,
+        version: input.version,
+        preset: input.preset ?? 'domed-basilica',
+        model,
+      };
+      store.arExperiences.set(id, exp);
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'ar_experience.created',
+        entityType: 'ArExperience',
+        entityId: id,
+        metadata: { locationId: loc.id, modelId: model.id },
+        ipHash: hashIp(req.ip),
+      });
+      res.status(201).json({ experience: exp });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin Submissions moderation + Promote to draft content
+  admin.get('/submissions', (req, res) => {
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+    const items = [...store.submissions.values()]
+      .filter((s) => !status || s.status === status)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((s) => store.mapSubmissionDTO(s));
+    res.json({ submissions: items });
+  });
+
+  admin.post('/submissions/:id/moderate', requireRole(MEDIA_MODERATOR_ROLES), (req, res, next) => {
+    try {
+      const sub = store.submissions.get(String(req.params.id));
+      if (!sub) throw new AppError(404, 'NOT_FOUND', 'Submission not found.');
+      const input = parseBody(moderateSubmissionSchema, req.body);
+      if (sub.status === input.decision) {
+        throw new AppError(400, 'BAD_REQUEST', 'Submission is already in that status.');
+      }
+      sub.status = input.decision;
+      sub.reviewerId = req.user!.id;
+      sub.reviewNotes = input.reviewNotes ?? null;
+      sub.reviewedAt = new Date().toISOString();
+      store.pushNotification(
+        sub.userId,
+        'MODERATION',
+        `Submission ${input.decision.toLowerCase()}: ${sub.title}`,
+        input.reviewNotes || `Moderators updated your contribution to ${input.decision}.`,
+      );
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: `submission.${input.decision.toLowerCase()}`,
+        entityType: 'UserSubmission',
+        entityId: sub.id,
+        metadata: { notes: input.reviewNotes ?? null },
+        ipHash: hashIp(req.ip),
+      });
+      res.json({ id: sub.id, status: sub.status });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  admin.post('/submissions/:id/promote', requireRole(CONTENT_WRITER_ROLES), (req, res, next) => {
+    try {
+      const sub = store.submissions.get(String(req.params.id));
+      if (!sub) throw new AppError(404, 'NOT_FOUND', 'Submission not found.');
+      if (sub.status !== 'APPROVED') {
+        throw new AppError(400, 'BAD_REQUEST', 'Only APPROVED submissions can be promoted to draft content.');
+      }
+      if (!sub.locationId) {
+        throw new AppError(400, 'BAD_REQUEST', 'Submission must be linked to a location before promotion.');
+      }
+      const loc = store.locations.get(sub.locationId);
+      if (!loc) throw new AppError(404, 'NOT_FOUND', 'Linked location not found.');
+      const input = parseBody(promoteSubmissionSchema, req.body);
+
+      const srcId = `src-sub-${sub.id}`;
+      store.sources.set(srcId, {
+        id: srcId,
+        title: sub.sourceName || sub.title,
+        publisher: 'Community submission (curator promoted)',
+        url: sub.sourceUrl,
+        sourceType: 'COMMUNITY_SUBMISSION',
+        license: 'Contributor rights confirmed',
+      });
+
+      if (input.target === 'claim') {
+        loc.claims.push({
+          id: `cl-sub-${crypto.randomUUID().slice(0, 6)}`,
+          text: `${sub.title}: ${sub.description}`,
+          verificationStatus: 'SINGLE_SOURCE',
+          confidence: 'MEDIUM',
+          sourceId: srcId,
+        });
+        sub.promotedTo = `claim:${loc.slug}`;
+      } else {
+        loc.events.push({
+          id: `ev-sub-${crypto.randomUUID().slice(0, 6)}`,
+          title: sub.title,
+          description: sub.description,
+          startYear: input.startYear ?? null,
+          endYear: input.startYear ?? null,
+          datePrecision: input.startYear ? 'EXACT_YEAR' : 'UNKNOWN',
+          periodLabel: 'Community Draft',
+          confidence: 'MEDIUM',
+          verificationStatus: 'UNVERIFIED',
+          sourceId: srcId,
+        });
+        sub.promotedTo = `event:${loc.slug}`;
+      }
+      store.writeAudit({
+        actorId: req.user!.id,
+        actorEmail: req.user!.email,
+        action: 'submission.promoted',
+        entityType: 'UserSubmission',
+        entityId: sub.id,
+        metadata: { target: input.target, locationId: loc.id },
+        ipHash: hashIp(req.ip),
+      });
+      res.json({ id: sub.id, promotedTo: sub.promotedTo });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin Users & Role management
+  admin.get('/users', requireRole(SYSTEM_ADMIN_ROLES), (_req, res) => {
+    res.json({ users: [...store.users.values()].map((u) => store.toUserDTO(u)) });
+  });
+
+  admin.patch('/users/:id/role', requireRole(['SUPER_ADMIN']), (req, res, next) => {
+    const target = store.users.get(String(req.params.id));
+    if (!target) return next(new AppError(404, 'NOT_FOUND', 'User not found.'));
+    const nextRole = req.body?.role;
+    if (!(ROLES as readonly string[]).includes(nextRole)) {
+      return next(new AppError(400, 'BAD_REQUEST', 'Invalid role.'));
+    }
+    target.role = nextRole as Role;
+    store.writeAudit({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      action: 'user.role_changed',
+      entityType: 'User',
+      entityId: target.id,
+      metadata: { role: nextRole },
+      ipHash: hashIp(req.ip),
+    });
+    return res.status(204).end();
+  });
+
+  api.use('/admin', admin);
+  app.use('/api/v1', api);
+
+  // Centralized error handler (maps malformed JSON explicitly to 400 BAD_REQUEST!)
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof AppError) {
+      return res.status(err.status).json({
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        },
+      });
+    }
+    if (
+      err instanceof SyntaxError &&
+      'status' in err &&
+      (err as { status?: number }).status === 400
+    ) {
+      return res.status(400).json({
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Malformed JSON request body.',
+        },
+      });
+    }
+    console.error('[HeritageAR] Unexpected server error:', err instanceof Error ? err.message : 'unknown');
+    return res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An unexpected error occurred.',
+      },
+    });
+  });
+
+  return { app, store };
+}
