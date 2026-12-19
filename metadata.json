@@ -1,0 +1,5 @@
+{
+  "name": "HeritageAR",
+  "description": "Explore historical places worldwide, source-backed timelines, built-in camera viewer & field AR mode, architectural comparisons, and 3D studies.",
+  "requestFramePermissions": ["geolocation", "camera"]
+}
