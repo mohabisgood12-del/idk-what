@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HeritageAR</string>
+    <string name="nav_atlas">Atlas</string>
+    <string name="nav_research">Research</string>
+    <string name="nav_map">Map</string>
+    <string name="nav_districts">Districts</string>
+    <string name="nav_cameras">Cameras</string>
+    <string name="nav_profile">Profile</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_monument_image">Monument photograph</string>
+    <string name="cd_globe">Interactive 3D Earth globe</string>
+    <string name="cd_solar_system">Interactive 3D Solar System orrery</string>
+    <string name="cd_district_3d">Interactive 3D district massing model</string>
+    <string name="cd_open_external">Open official website</string>
+    <string name="cd_bookmark">Bookmark article</string>
+    <string name="cd_ar_mode">Open Field AR Camera</string>
+    <string name="cd_toggle_pause">Pause or resume animation</string>
+    <string name="cd_reset_view">Reset camera view</string>
+    <string name="permission_camera_rationale">Camera permission is used solely to display the live viewfinder behind the historical overlay. No images are recorded or uploaded.</string>
+    <string name="permission_location_rationale">Location permission sorts nearby monuments and districts by distance on your device.</string>
+</resources>
