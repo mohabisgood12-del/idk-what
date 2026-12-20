@@ -4,7 +4,7 @@ import express from 'express';
 import { createApp } from './server/app.ts';
 
 async function start() {
-  const { app } = await createApp();
+  const { app, persistence } = await createApp();
   const port = Number(process.env.PORT ?? 3000);
   const host = '0.0.0.0';
   const isProd = process.env.NODE_ENV === 'production';
@@ -42,6 +42,30 @@ async function start() {
   server.maxHeadersCount = 100;
   server.setTimeout(60_000);
   server.maxRequestsPerSocket = 1_000;
+
+  // Graceful shutdown: stop accepting connections and flush pending database writes.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`HeritageAR received ${signal}, flushing data and shutting down...`);
+    server.close(() => {
+      void (async () => {
+        try {
+          await persistence?.flush();
+        } catch (err) {
+          console.error('[HeritageAR] Failed to flush persistence on shutdown:', err instanceof Error ? err.message : err);
+        } finally {
+          persistence?.stop();
+          process.exit(0);
+        }
+      })();
+    });
+    // Do not hang forever on keep-alive connections.
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 start().catch((err) => {

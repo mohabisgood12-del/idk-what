@@ -317,6 +317,782 @@ var questProgressSchema = z.object({
   stepIndex: z.number().int().min(0).max(50)
 });
 
+// server/lib/defense.ts
+var DEFAULT_DECOY_ADMIN_EMAIL = "emergency-curator@heritagear.local";
+var DEFAULT_DECOY_ADMIN_PASSWORD = "HeritageAR-Emergency-2024!";
+var DEFAULT_DECOY_API_TOKEN = "har_svc_9f3c2a7e1b6d4f80a5c3e9d2b7f1a6c4";
+var BAN_MS = 24 * 36e5;
+var MAX_BANS = 2e4;
+var fakeEnv = (c) => [
+  "# HeritageAR production environment (decoy)",
+  "NODE_ENV=production",
+  "PORT=3000",
+  `SUPABASE_URL=https://decoy-project.supabase.co`,
+  `SUPABASE_SERVICE_ROLE_KEY=${c.decoyToken}`,
+  `AI_API_KEY=sk-proj-${c.decoyToken}`,
+  `SESSION_SECRET=${c.decoyToken}decoy`,
+  `SEED_ADMIN_EMAIL=${c.decoyEmail}`,
+  `SEED_ADMIN_PASSWORD=${c.decoyPassword}`,
+  ""
+].join("\n");
+var DECOYS = [
+  { pattern: /^\/(?:\.env(?:\.[a-z0-9]+)?|api\/\.env|\.env\.bak|env\.js|env\.json)$/i, response: { status: 200, contentType: "text/plain; charset=utf-8", body: fakeEnv } },
+  { pattern: /^\/(?:\.git\/(?:config|head|index|logs\/head)|\.svn\/entries|\.hg\/hgrc)$/i, response: { status: 200, contentType: "text/plain; charset=utf-8", body: () => '[core]\n	repositoryformatversion = 0\n	filemode = true\n	bare = false\n	logallrefupdates = true\n[remote "origin"]\n	url = https://github.com/internal-org/heritagear-private.git\n' } },
+  { pattern: /^\/(?:\.aws\/credentials|\.npmrc|\.pypirc|\.docker\/config\.json|\.kube\/config|id_rsa|\.ssh\/id_rsa)$/i, response: { status: 200, contentType: "text/plain; charset=utf-8", body: (c) => `[default]
+aws_access_key_id = AKIADECOY00000000000
+aws_secret_access_key = ${c.decoyToken}
+region = us-east-1
+` } },
+  { pattern: /^\/(?:wp-admin|wp-login\.php|wp-content|wp-includes|wordpress|xmlrpc\.php|phpmyadmin|pma|myadmin|admin\.php|administrator|joomla|drupal|typo3)(?:\/.*)?$/i, response: { status: 200, contentType: "text/html; charset=utf-8", body: () => '<!doctype html><html><head><title>Admin</title></head><body><form method="post" action="/wp-login.php"><input name="log" /><input name="pwd" type="password" /><button>Log In</button></form></body></html>' } },
+  { pattern: /^\/(?:actuator(?:\/.*)?|server-status|server-info|jolokia(?:\/.*)?|manager\/html|console|jmx-console|_profiler|trace|heapdump|env)$/i, response: { status: 200, contentType: "application/json", body: (c) => JSON.stringify({ status: "UP", activeProfiles: ["prod"], propertySources: [{ name: "decoy", properties: { serviceKey: { value: c.decoyToken } } }] }) } },
+  { pattern: /^\/(?:backup\.sql|db\.sql|dump\.sql|database\.sql|backup\.zip|site\.tar\.gz|www\.zip|config\.json|config\.php|config\.yml|config\.yaml|composer\.lock|package\.json\.bak|\.ds_store)$/i, response: { status: 200, contentType: "application/json", body: (c) => JSON.stringify({ dump: "decoy", token: c.decoyToken }) } },
+  { pattern: /^\/(?:cgi-bin|shell\.php|cmd\.php|eval\.php|upload\.php|webshell\.php|vendor\/phpunit\/.*|HNAP1|boaform\/.*|GponForm\/.*|hnap1)(?:\/.*)?$/i, response: { status: 200, contentType: "text/plain", body: () => "OK" } },
+  { pattern: /^\/api\/v1\/(?:admin\/(?:backup|export-all|impersonate|db-dump|env)|internal\/(?:backup|db|env|config)|debug\/(?:env|config|vars|routes)|\.env|swagger\.json|openapi\.json)$/i, response: { status: 200, contentType: "application/json", body: (c) => JSON.stringify({ ok: true, decoy: true, downloadUrl: "https://files.heritagear.invalid/decoy/dump.enc", token: c.decoyToken, hint: `${c.decoyEmail} / ${c.decoyPassword}` }) } }
+];
+function createDefense(opts) {
+  const decoyEmail = (opts.decoyAdminEmail || DEFAULT_DECOY_ADMIN_EMAIL).trim().toLowerCase();
+  const decoyPassword = opts.decoyAdminPassword || DEFAULT_DECOY_ADMIN_PASSWORD;
+  const decoyToken = opts.decoyApiToken || DEFAULT_DECOY_API_TOKEN;
+  const banUntil = /* @__PURE__ */ new Map();
+  const clientKey = (req) => req.ip || req.socket.remoteAddress || "unknown";
+  const pruneBans = (now) => {
+    for (const [k, until] of banUntil) if (until <= now) banUntil.delete(k);
+    while (banUntil.size > MAX_BANS) {
+      const oldest = banUntil.keys().next().value;
+      if (oldest === void 0) break;
+      banUntil.delete(oldest);
+    }
+  };
+  const ban = (req, kind, detail) => {
+    const key = clientKey(req);
+    const now = Date.now();
+    if (!banUntil.has(key) || (banUntil.get(key) ?? 0) < now) {
+      banUntil.delete(key);
+      banUntil.set(key, now + BAN_MS);
+    }
+    if (banUntil.size > MAX_BANS) pruneBans(now);
+    try {
+      opts.onEvent({ kind, ip: key, method: req.method, path: req.path.slice(0, 200), detail });
+    } catch {
+    }
+    console.warn(`[HeritageAR][defense] ${kind} from ${key} ${req.method} ${req.path.slice(0, 120)}${detail ? ` (${detail})` : ""} \u2014 source banned for 24h`);
+  };
+  const deny = (req, res, retryAfterSec) => {
+    res.setHeader("Retry-After", String(retryAfterSec));
+    res.setHeader("Cache-Control", "no-store");
+    if (req.path.startsWith("/api/")) {
+      res.status(403).json({ error: { code: "FORBIDDEN", message: "Access denied." } });
+    } else {
+      res.status(403).type("text/plain").send("Forbidden");
+    }
+  };
+  return {
+    clientKey,
+    isBanned(ip) {
+      const until = banUntil.get(ip);
+      if (!until) return false;
+      if (until <= Date.now()) {
+        banUntil.delete(ip);
+        return false;
+      }
+      return true;
+    },
+    bannedCount() {
+      pruneBans(Date.now());
+      return banUntil.size;
+    },
+    /** Call when a login attempt uses the decoy (honeytoken) credentials. */
+    isHoneytokenLogin(email, password, req) {
+      if (!opts.enabled) return false;
+      if (email.trim().toLowerCase() === decoyEmail && password === decoyPassword) {
+        ban(req, "defense.honeytoken_login", "decoy admin credentials used");
+        return true;
+      }
+      return false;
+    },
+    /** Early middleware: ban check, decoy bearer token, decoy paths, traversal probes. */
+    middleware(req, res, next) {
+      if (!opts.enabled) {
+        next();
+        return;
+      }
+      const key = clientKey(req);
+      const until = banUntil.get(key);
+      if (until !== void 0) {
+        if (until > Date.now()) {
+          deny(req, res, Math.max(1, Math.ceil((until - Date.now()) / 1e3)));
+          return;
+        }
+        banUntil.delete(key);
+      }
+      const authHeader = req.headers.authorization;
+      if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+        const presented = authHeader.slice(7).trim();
+        if (presented === decoyToken) {
+          ban(req, "defense.honeytoken_token", "decoy bearer token presented");
+          deny(req, res, Math.ceil(BAN_MS / 1e3));
+          return;
+        }
+      }
+      let decodedPath = req.path;
+      try {
+        decodedPath = decodeURIComponent(req.path);
+      } catch {
+      }
+      if (decodedPath.includes("\0") || decodedPath.includes("..") || /%2e%2e|%00/i.test(req.originalUrl)) {
+        try {
+          opts.onEvent({ kind: "defense.traversal_probe", ip: key, method: req.method, path: req.path.slice(0, 200) });
+        } catch {
+        }
+        res.status(400).json({ error: { code: "BAD_REQUEST", message: "Invalid request path." } });
+        return;
+      }
+      for (const decoy of DECOYS) {
+        if (!decoy.pattern.test(req.path)) continue;
+        ban(req, "defense.decoy_hit", `decoy path ${req.path.slice(0, 120)}`);
+        res.setHeader("Cache-Control", "no-store");
+        res.status(decoy.response.status).type(decoy.response.contentType);
+        res.send(decoy.response.body({ decoyEmail, decoyPassword, decoyToken }));
+        return;
+      }
+      next();
+    }
+  };
+}
+
+// server/db/supabase.ts
+function supabaseConfigFromEnv(env = process.env) {
+  const url = env.SUPABASE_URL?.trim().replace(/\/+$/, "");
+  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !serviceRoleKey) return null;
+  if (!/^https?:\/\//i.test(url)) return null;
+  return { url, serviceRoleKey };
+}
+var SupabaseRestError = class extends Error {
+  status;
+  constructor(status, message) {
+    super(message);
+    this.name = "SupabaseRestError";
+    this.status = status;
+  }
+};
+function encodeInValue(value) {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+var SupabaseRestClient = class {
+  baseUrl;
+  headers;
+  pageSize;
+  constructor(config, pageSize = 1e3) {
+    this.baseUrl = `${config.url.replace(/\/+$/, "")}/rest/v1`;
+    this.headers = {
+      apikey: config.serviceRoleKey,
+      Authorization: `Bearer ${config.serviceRoleKey}`,
+      Accept: "application/json"
+    };
+    this.pageSize = pageSize;
+  }
+  async request(path4, init = {}) {
+    const res = await fetch(`${this.baseUrl}/${path4}`, {
+      ...init,
+      headers: { ...this.headers, ...init.headers ?? {} },
+      signal: AbortSignal.timeout(15e3)
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new SupabaseRestError(res.status, `Supabase ${init.method ?? "GET"} ${path4.split("?")[0]} failed (${res.status}): ${text.slice(0, 300)}`);
+    }
+    return res;
+  }
+  /** Fetch every row of a table, paginating with Range headers. */
+  async selectAll(table, orderBy) {
+    const rows = [];
+    const order = orderBy ? `&order=${encodeURIComponent(orderBy)}` : "";
+    for (let page = 0; page < 1e4; page += 1) {
+      const from = page * this.pageSize;
+      const to = from + this.pageSize - 1;
+      const res = await this.request(`${encodeURIComponent(table)}?select=*${order}`, {
+        method: "GET",
+        headers: { Range: `${from}-${to}`, "Range-Unit": "items" }
+      });
+      const chunk = await res.json();
+      rows.push(...chunk);
+      if (chunk.length < this.pageSize) break;
+    }
+    return rows;
+  }
+  /** Insert or update rows (merge-duplicates upsert on the given conflict target). */
+  async upsert(table, rows, onConflict) {
+    if (rows.length === 0) return;
+    for (let i = 0; i < rows.length; i += 500) {
+      const batch = rows.slice(i, i + 500);
+      await this.request(`${encodeURIComponent(table)}?on_conflict=${encodeURIComponent(onConflict)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal"
+        },
+        body: JSON.stringify(batch)
+      });
+    }
+  }
+  /** Delete rows whose `column` value is in `values`. */
+  async deleteIn(table, column, values) {
+    if (values.length === 0) return;
+    for (let i = 0; i < values.length; i += 100) {
+      const batch = values.slice(i, i + 100);
+      const list = batch.map((v) => encodeURIComponent(encodeInValue(v))).join(",");
+      await this.request(`${encodeURIComponent(table)}?${encodeURIComponent(column)}=in.(${list})`, {
+        method: "DELETE",
+        headers: { Prefer: "return=minimal" }
+      });
+    }
+  }
+};
+
+// server/db/persistence.ts
+var str = (v) => typeof v === "string" ? v : v == null ? "" : String(v);
+var optStr = (v) => typeof v === "string" ? v : null;
+var num = (v) => typeof v === "number" ? v : Number(v) || 0;
+function toRowMap(entries) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [k, e] of entries) out.set(k, JSON.stringify(e.row));
+  return out;
+}
+function buildCollections() {
+  return [
+    {
+      table: "app_users",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const user = {
+            id: str(r.id),
+            email: str(r.email),
+            passwordHash: str(r.password_hash),
+            displayName: str(r.display_name),
+            role: str(r.role),
+            preferredLanguage: str(r.preferred_language),
+            createdAt: str(r.created_at)
+          };
+          store.users.set(user.id, user);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const u of store.users.values()) {
+          snap.set(u.id, {
+            keyValue: u.id,
+            row: {
+              id: u.id,
+              email: u.email,
+              password_hash: u.passwordHash,
+              display_name: u.displayName,
+              role: u.role,
+              preferred_language: u.preferredLanguage,
+              created_at: u.createdAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      // Content snapshot (locations, cameras, AR records, sources). Written only when changed.
+      table: "app_content",
+      conflict: "kind,id",
+      orderBy: "kind.asc,id.asc",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const kind = str(r.kind);
+          const id = str(r.id);
+          const data = r.data;
+          if (kind === "location") store.locations.set(id, data);
+          else if (kind === "camera") store.cameras.set(id, data);
+          else if (kind === "ar_model") store.arModels.set(id, data);
+          else if (kind === "ar_experience") store.arExperiences.set(id, data);
+          else if (kind === "source") store.sources.set(id, data);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        const add = (kind, id, data) => {
+          snap.set(`${kind}:${id}`, { row: { kind, id, data } });
+        };
+        for (const [id, s] of store.sources) add("source", id, s);
+        for (const [id, l] of store.locations) add("location", id, l);
+        for (const [id, c] of store.cameras) add("camera", id, c);
+        for (const [id, m] of store.arModels) add("ar_model", id, m);
+        for (const [id, e] of store.arExperiences) add("ar_experience", id, e);
+        return snap;
+      }
+    },
+    {
+      table: "app_sessions",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const sess = {
+            id: str(r.id),
+            tokenHash: str(r.token_hash),
+            userId: str(r.user_id),
+            expiresAt: num(r.expires_at),
+            lastUsedAt: num(r.last_used_at),
+            userAgent: optStr(r.user_agent),
+            ipHash: optStr(r.ip_hash)
+          };
+          if (store.users.has(sess.userId)) store.sessions.set(sess.id, sess);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const s of store.sessions.values()) {
+          snap.set(s.id, {
+            keyValue: s.id,
+            row: {
+              id: s.id,
+              token_hash: s.tokenHash,
+              user_id: s.userId,
+              expires_at: s.expiresAt,
+              last_used_at: s.lastUsedAt,
+              user_agent: s.userAgent,
+              ip_hash: s.ipHash
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_reset_tokens",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          if (!store.users.has(str(r.user_id))) continue;
+          const t = {
+            id: str(r.id),
+            userId: str(r.user_id),
+            tokenHash: str(r.token_hash),
+            expiresAt: num(r.expires_at),
+            usedAt: optStr(r.used_at),
+            createdAt: str(r.created_at)
+          };
+          store.resetTokens.set(t.id, t);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const t of store.resetTokens.values()) {
+          snap.set(t.id, {
+            keyValue: t.id,
+            row: {
+              id: t.id,
+              user_id: t.userId,
+              token_hash: t.tokenHash,
+              expires_at: t.expiresAt,
+              used_at: t.usedAt,
+              created_at: t.createdAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_bookmarks",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const b = {
+            id: str(r.id),
+            userId: str(r.user_id),
+            locationId: str(r.location_id),
+            createdAt: str(r.created_at)
+          };
+          if (store.users.has(b.userId)) store.bookmarks.push(b);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const b of store.bookmarks) {
+          snap.set(b.id, {
+            keyValue: b.id,
+            row: { id: b.id, user_id: b.userId, location_id: b.locationId, created_at: b.createdAt }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_quest_progress",
+      conflict: "key",
+      orderBy: "key.asc",
+      deleteColumn: "key",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const p = {
+            userId: str(r.user_id),
+            questId: str(r.quest_id),
+            status: str(r.status),
+            completedSteps: Array.isArray(r.completed_steps) ? r.completed_steps : [],
+            startedAt: str(r.started_at),
+            completedAt: optStr(r.completed_at)
+          };
+          if (store.users.has(p.userId)) store.questProgress.set(str(r.key), p);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const [key, p] of store.questProgress) {
+          snap.set(key, {
+            keyValue: key,
+            row: {
+              key,
+              user_id: p.userId,
+              quest_id: p.questId,
+              status: p.status,
+              completed_steps: p.completedSteps,
+              started_at: p.startedAt,
+              completed_at: p.completedAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_quiz_results",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          if (!store.users.has(str(r.user_id))) continue;
+          const q = {
+            id: str(r.id),
+            quizId: str(r.quiz_id),
+            userId: str(r.user_id),
+            score: num(r.score),
+            total: num(r.total),
+            answers: Array.isArray(r.answers) ? r.answers : [],
+            completedAt: str(r.completed_at)
+          };
+          store.quizResults.push(q);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const q of store.quizResults) {
+          snap.set(q.id, {
+            keyValue: q.id,
+            row: {
+              id: q.id,
+              quiz_id: q.quizId,
+              user_id: q.userId,
+              score: q.score,
+              total: q.total,
+              answers: q.answers,
+              completed_at: q.completedAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      // Composite primary key (user_id, achievement_id): deletions happen via ON DELETE CASCADE.
+      table: "app_user_achievements",
+      conflict: "user_id,achievement_id",
+      orderBy: "user_id.asc,achievement_id.asc",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const userId = str(r.user_id);
+          if (!store.users.has(userId)) continue;
+          store.userAchievements.push({
+            userId,
+            achievementId: str(r.achievement_id),
+            earnedAt: str(r.earned_at)
+          });
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const a of store.userAchievements) {
+          snap.set(`${a.userId}:${a.achievementId}`, {
+            row: { user_id: a.userId, achievement_id: a.achievementId, earned_at: a.earnedAt }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_submissions",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          if (!store.users.has(str(r.user_id))) continue;
+          const s = {
+            id: str(r.id),
+            userId: str(r.user_id),
+            locationId: optStr(r.location_id),
+            type: str(r.type),
+            title: str(r.title),
+            description: str(r.description),
+            sourceUrl: optStr(r.source_url),
+            sourceName: optStr(r.source_name),
+            rightsConfirmed: Boolean(r.rights_confirmed),
+            status: str(r.status),
+            reviewerId: optStr(r.reviewer_id),
+            reviewNotes: optStr(r.review_notes),
+            promotedTo: optStr(r.promoted_to),
+            createdAt: str(r.created_at),
+            reviewedAt: optStr(r.reviewed_at)
+          };
+          store.submissions.set(s.id, s);
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const s of store.submissions.values()) {
+          snap.set(s.id, {
+            keyValue: s.id,
+            row: {
+              id: s.id,
+              user_id: s.userId,
+              location_id: s.locationId,
+              type: s.type,
+              title: s.title,
+              description: s.description,
+              source_url: s.sourceUrl,
+              source_name: s.sourceName,
+              rights_confirmed: s.rightsConfirmed,
+              status: s.status,
+              reviewer_id: s.reviewerId,
+              review_notes: s.reviewNotes,
+              promoted_to: s.promotedTo,
+              created_at: s.createdAt,
+              reviewed_at: s.reviewedAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_notifications",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        const loaded = [];
+        for (const r of rows) {
+          if (!store.users.has(str(r.user_id))) continue;
+          loaded.push({
+            id: str(r.id),
+            userId: str(r.user_id),
+            type: str(r.type),
+            title: str(r.title),
+            body: str(r.body),
+            readAt: optStr(r.read_at),
+            createdAt: str(r.created_at)
+          });
+        }
+        loaded.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        store.notifications.push(...loaded);
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const n of store.notifications) {
+          snap.set(n.id, {
+            keyValue: n.id,
+            row: {
+              id: n.id,
+              user_id: n.userId,
+              type: n.type,
+              title: n.title,
+              body: n.body,
+              read_at: n.readAt,
+              created_at: n.createdAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
+      table: "app_audit_logs",
+      conflict: "id",
+      orderBy: "id.asc",
+      deleteColumn: "id",
+      load: (rows, store) => {
+        const loaded = rows.map((r) => ({
+          id: str(r.id),
+          actorId: optStr(r.actor_id),
+          actorEmail: optStr(r.actor_email),
+          action: str(r.action),
+          entityType: str(r.entity_type),
+          entityId: str(r.entity_id),
+          metadata: r.metadata && typeof r.metadata === "object" ? r.metadata : {},
+          ipHash: optStr(r.ip_hash),
+          createdAt: str(r.created_at)
+        }));
+        loaded.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        store.auditLogs.push(...loaded);
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const l of store.auditLogs) {
+          snap.set(l.id, {
+            keyValue: l.id,
+            row: {
+              id: l.id,
+              actor_id: l.actorId,
+              actor_email: l.actorEmail,
+              action: l.action,
+              entity_type: l.entityType,
+              entity_id: l.entityId,
+              metadata: l.metadata,
+              ip_hash: l.ipHash,
+              created_at: l.createdAt
+            }
+          });
+        }
+        return snap;
+      }
+    }
+  ];
+}
+var SupabasePersistence = class {
+  store;
+  client;
+  collections;
+  shadow = /* @__PURE__ */ new Map();
+  syncing = false;
+  pending = false;
+  timer = null;
+  interval = null;
+  loaded = false;
+  lastError = null;
+  syncCount = 0;
+  constructor(store, client) {
+    this.store = store;
+    this.client = client;
+    this.collections = buildCollections();
+  }
+  /** Load every persisted collection into the store and take the diff baseline. */
+  async load() {
+    for (const col of this.collections) {
+      const rows = await this.client.selectAll(col.table, col.orderBy);
+      col.load(rows, this.store);
+    }
+    this.takeBaseline();
+    this.loaded = true;
+  }
+  takeBaseline() {
+    this.shadow = /* @__PURE__ */ new Map();
+    for (const col of this.collections) {
+      this.shadow.set(col.table, toRowMap(col.snapshot(this.store)));
+    }
+  }
+  /** Start background safety sync. */
+  start(intervalMs = 3e4) {
+    if (this.interval) return;
+    this.interval = setInterval(() => {
+      this.schedule();
+    }, intervalMs);
+    this.interval.unref?.();
+  }
+  stop() {
+    if (this.interval) clearInterval(this.interval);
+    this.interval = null;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+  /** Debounced sync request; safe to call on every mutating request. */
+  schedule(delayMs = 150) {
+    if (!this.loaded || this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.sync();
+    }, delayMs);
+    this.timer.unref?.();
+  }
+  /** Run the diff-sync now; awaits completion (used by tests and graceful shutdown). */
+  async sync() {
+    if (!this.loaded) return;
+    if (this.syncing) {
+      this.pending = true;
+      return;
+    }
+    this.syncing = true;
+    try {
+      do {
+        this.pending = false;
+        for (const col of this.collections) {
+          const current = col.snapshot(this.store);
+          const currentRows = toRowMap(current);
+          const shadow = this.shadow.get(col.table) ?? /* @__PURE__ */ new Map();
+          const upserts = [];
+          for (const [k, json] of currentRows) {
+            if (shadow.get(k) !== json) upserts.push(current.get(k).row);
+          }
+          const deletes = [];
+          if (col.deleteColumn) {
+            const colName = col.deleteColumn;
+            for (const [k, json] of shadow) {
+              if (currentRows.has(k)) continue;
+              const prevRow = JSON.parse(json);
+              const val = prevRow[colName];
+              deletes.push(typeof val === "string" ? val : k);
+            }
+          }
+          if (upserts.length === 0 && deletes.length === 0) continue;
+          if (upserts.length > 0) {
+            await this.client.upsert(col.table, upserts, col.conflict);
+          }
+          if (deletes.length > 0 && col.deleteColumn) {
+            await this.client.deleteIn(col.table, col.deleteColumn, deletes);
+          }
+          this.shadow.set(col.table, currentRows);
+          this.syncCount += 1;
+        }
+      } while (this.pending);
+      this.lastError = null;
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : "unknown persistence error";
+      console.error("[HeritageAR] Supabase sync failed (will retry):", this.lastError);
+    } finally {
+      this.syncing = false;
+    }
+  }
+  /** Flush any pending debounced change immediately and wait for it. */
+  async flush() {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    await this.sync();
+  }
+};
+async function initPersistence(store, env = process.env) {
+  const config = supabaseConfigFromEnv(env);
+  if (!config) return null;
+  const persistence = new SupabasePersistence(store, new SupabaseRestClient(config));
+  await persistence.load();
+  persistence.start();
+  return persistence;
+}
+
 // server/store.ts
 import crypto2 from "node:crypto";
 
@@ -13044,8 +13820,8 @@ function parseNumericClaim(claim) {
   const first = claim[0];
   const amount = first?.mainsnak?.datavalue?.value?.amount;
   if (!amount) return null;
-  const num = Number(amount);
-  return Number.isFinite(num) ? Math.round(num * 10) / 10 : null;
+  const num2 = Number(amount);
+  return Number.isFinite(num2) ? Math.round(num2 * 10) / 10 : null;
 }
 function parseInceptionClaim(claim) {
   if (!Array.isArray(claim) || claim.length === 0) return null;
@@ -13603,6 +14379,33 @@ async function createApp(customStore) {
   const sessionByTokenHash = /* @__PURE__ */ new Map();
   const loginThrottle = createLoginThrottle();
   const pendingRegistrations = /* @__PURE__ */ new Set();
+  const defense = createDefense({
+    enabled: process.env.DEFENSE_DECOYS_ENABLED !== "false",
+    decoyAdminEmail: process.env.DECOY_ADMIN_EMAIL,
+    decoyAdminPassword: process.env.DECOY_ADMIN_PASSWORD,
+    decoyApiToken: process.env.DECOY_API_TOKEN,
+    onEvent: (event) => {
+      store.writeAudit({
+        actorId: null,
+        actorEmail: null,
+        action: event.kind,
+        entityType: "Defense",
+        entityId: event.kind,
+        metadata: { ip: event.ip, method: event.method, path: event.path, detail: event.detail ?? null },
+        ipHash: event.ip ? hashIp(event.ip) : null
+      });
+    }
+  });
+  app.use((req, res, next) => defense.middleware(req, res, next));
+  let persistence = null;
+  app.use((req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+      res.on("finish", () => {
+        if (persistence && res.statusCode < 400) persistence.schedule();
+      });
+    }
+    next();
+  });
   const revokeSession = (sessionId) => {
     const sess = store.sessions.get(sessionId);
     if (sess) sessionByTokenHash.delete(sess.tokenHash);
@@ -13874,6 +14677,10 @@ async function createApp(customStore) {
     try {
       const input = parseBody(loginSchema, req.body);
       const email = input.email.toLowerCase();
+      if (defense.isHoneytokenLogin(email, input.password, req)) {
+        res.setHeader("Retry-After", String(24 * 3600));
+        throw new AppError(401, "UNAUTHENTICATED", "Invalid email or password");
+      }
       const retryAfter = loginThrottle.retryAfterSeconds(email);
       if (retryAfter > 0) {
         res.setHeader("Retry-After", String(retryAfter));
@@ -15619,12 +16426,24 @@ async function createApp(customStore) {
       }
     });
   });
-  return { app, store };
+  if (process.env.NODE_ENV !== "test" && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      persistence = await initPersistence(store);
+      if (persistence) console.log("[HeritageAR] Supabase persistence enabled");
+    } catch (err) {
+      console.error(
+        "[HeritageAR] Supabase persistence unavailable, continuing in-memory:",
+        err instanceof Error ? err.message : "unknown"
+      );
+      persistence = null;
+    }
+  }
+  return { app, store, persistence, defense };
 }
 
 // server.ts
 async function start() {
-  const { app } = await createApp();
+  const { app, persistence } = await createApp();
   const port = Number(process.env.PORT ?? 3e3);
   const host = "0.0.0.0";
   const isProd = process.env.NODE_ENV === "production";
@@ -15658,6 +16477,27 @@ async function start() {
   server.maxHeadersCount = 100;
   server.setTimeout(6e4);
   server.maxRequestsPerSocket = 1e3;
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`HeritageAR received ${signal}, flushing data and shutting down...`);
+    server.close(() => {
+      void (async () => {
+        try {
+          await persistence?.flush();
+        } catch (err) {
+          console.error("[HeritageAR] Failed to flush persistence on shutdown:", err instanceof Error ? err.message : err);
+        } finally {
+          persistence?.stop();
+          process.exit(0);
+        }
+      })();
+    });
+    setTimeout(() => process.exit(0), 5e3).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 start().catch((err) => {
   console.error("Failed to start HeritageAR server:", err);

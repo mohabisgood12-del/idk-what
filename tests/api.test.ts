@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../server/app.ts';
+import { createStore } from '../server/store.ts';
+import { SupabasePersistence } from '../server/db/persistence.ts';
+import { SupabaseRestClient } from '../server/db/supabase.ts';
 import { assertSafeExternalUrl } from '../server/lib/security.ts';
 
 async function startTestServer() {
@@ -400,6 +403,172 @@ test('HeritageAR API & security hardening suite', async (t) => {
       limited.server.close();
       if (prev === undefined) delete process.env.TEST_RATE_LIMITS;
       else process.env.TEST_RATE_LIMITS = prev;
+    }
+  });
+
+  await t.test('decoy endpoints serve fake data, are audited, and ban the probing IP', async () => {
+    const fresh = await startTestServer();
+    try {
+      // 1. A classic scanner path gets a believable decoy and is logged.
+      const envProbe = await fetch(`${fresh.baseUrl}/.env`);
+      assert.equal(envProbe.status, 200);
+      const body = await envProbe.text();
+      assert.ok(body.includes('SUPABASE_SERVICE_ROLE_KEY='));
+      assert.ok(fresh.store.auditLogs.some((l) => l.action === 'defense.decoy_hit' && l.entityType === 'Defense'));
+
+      // 2. The source IP is now blocked for everything, including legitimate API calls.
+      const banned = await fetch(`${fresh.baseUrl}/api/v1/locations`);
+      assert.equal(banned.status, 403);
+      assert.ok(Number(banned.headers.get('retry-after')) > 0);
+    } finally {
+      fresh.server.close();
+      await new Promise((r) => fresh.server.once('close', r));
+    }
+
+    // 3. Path traversal probes are rejected without necessarily banning the caller.
+    const fresh2 = await startTestServer();
+    try {
+      const trav = await fetch(`${fresh2.baseUrl}/api/v1/..%2f..%2fetc/passwd`);
+      assert.equal(trav.status, 400);
+      const stillOk = await fetch(`${fresh2.baseUrl}/api/v1/locations?limit=1`);
+      assert.equal(stillOk.status, 200);
+    } finally {
+      fresh2.server.close();
+      await new Promise((r) => fresh2.server.once('close', r));
+    }
+  });
+
+  await t.test('honeytoken admin login is rejected, logged, and bans the caller', async () => {
+    const fresh = await startTestServer();
+    try {
+      const res = await fetch(`${fresh.baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'emergency-curator@heritagear.local',
+          password: 'HeritageAR-Emergency-2024!',
+        }),
+      });
+      assert.equal(res.status, 401);
+      assert.ok(fresh.store.auditLogs.some((l) => l.action === 'defense.honeytoken_login'));
+      const after = await fetch(`${fresh.baseUrl}/api/v1/auth/me`);
+      assert.equal(after.status, 403);
+    } finally {
+      fresh.server.close();
+      await new Promise((r) => fresh.server.once('close', r));
+    }
+  });
+
+  await t.test('decoy bearer token triggers an immediate ban', async () => {
+    const fresh = await startTestServer();
+    try {
+      const res = await fetch(`${fresh.baseUrl}/api/v1/auth/me`, {
+        headers: { Authorization: 'Bearer har_svc_9f3c2a7e1b6d4f80a5c3e9d2b7f1a6c4' },
+      });
+      assert.equal(res.status, 403);
+      assert.ok(fresh.store.auditLogs.some((l) => l.action === 'defense.honeytoken_token'));
+    } finally {
+      fresh.server.close();
+      await new Promise((r) => fresh.server.once('close', r));
+    }
+  });
+
+  await t.test('Supabase persistence loads, upserts, deletes and skips unchanged rows', async () => {
+    // Minimal in-process mock of the PostgREST endpoints used by SupabaseRestClient.
+    const tables = new Map<string, Map<string, Record<string, unknown>>>();
+    const requests: { method: string; url: string }[] = [];
+    const mock = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c as Buffer));
+      req.on('end', () => {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const table = decodeURIComponent(url.pathname.replace(/^\/rest\/v1\//, ''));
+        requests.push({ method: req.method ?? 'GET', url: req.url ?? '' });
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify([...tables.get(table)?.values() ?? []]));
+          return;
+        }
+        if (req.method === 'POST') {
+          const rows = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>[];
+          const bucket = tables.get(table) ?? new Map<string, Record<string, unknown>>();
+          const conflictCols = (url.searchParams.get('on_conflict') ?? 'id').split(',');
+          for (const row of rows) {
+            const key = conflictCols.map((c) => String(row[c])).join('|');
+            bucket.set(key, row);
+          }
+          tables.set(table, bucket);
+          res.writeHead(201).end();
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const bucket = tables.get(table);
+          if (bucket) {
+            const m = /^([^=]+)=in\.\((.*)\)$/.exec([...url.searchParams.entries()][0]?.join('=') ?? '');
+            if (m) {
+              const values = new Set((m[2].match(/"(?:[^"\\]|\\.)*"/g) ?? []).map((s) => JSON.parse(s.replace(/\\(.)/g, '\\$1')) as string));
+              for (const [k, row] of bucket) if (values.has(String(row[m[1]]))) bucket.delete(k);
+            }
+          }
+          res.writeHead(204).end();
+          return;
+        }
+        res.writeHead(405).end();
+      });
+    });
+    await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
+    const port = (mock.address() as { port: number }).port;
+    try {
+      const store = createStore();
+      const client = new SupabaseRestClient({ url: `http://127.0.0.1:${port}`, serviceRoleKey: 'test-service-key' });
+      const persistence = new SupabasePersistence(store, client);
+      await persistence.load();
+
+      // Insert a user with a tricky id (quotes/comma) and verify the row lands in Supabase.
+      const userId = 'usr-test-"quoted",id';
+      store.users.set(userId, {
+        id: userId,
+        email: 'persist@test.local',
+        passwordHash: 'hash',
+        displayName: 'Persist',
+        role: 'USER',
+        preferredLanguage: 'en',
+        createdAt: new Date().toISOString(),
+      });
+      await persistence.sync();
+      assert.equal(tables.get('app_users')?.size, 1);
+      assert.equal(tables.get('app_users')?.get(userId)?.email, 'persist@test.local');
+
+      // Nothing changed -> no further write requests.
+      const writesBefore = requests.filter((r) => r.method !== 'GET').length;
+      await persistence.sync();
+      const writesAfter = requests.filter((r) => r.method !== 'GET').length;
+      assert.equal(writesAfter, writesBefore, 'unchanged state must not generate writes');
+
+      // Deleting the user removes the row remotely (delete filter escaping must work too).
+      store.users.delete(userId);
+      await persistence.sync();
+      assert.equal(tables.get('app_users')?.size, 0);
+
+      // Loading existing rows back into a fresh store restores users.
+      store.users.set('usr-reload', {
+        id: 'usr-reload',
+        email: 'reload@test.local',
+        passwordHash: 'hash2',
+        displayName: 'Reload',
+        role: 'USER',
+        preferredLanguage: 'en',
+        createdAt: new Date().toISOString(),
+      });
+      await persistence.sync();
+      const store2 = createStore();
+      const persistence2 = new SupabasePersistence(store2, client);
+      await persistence2.load();
+      assert.equal(store2.users.get('usr-reload')?.email, 'reload@test.local');
+      persistence.stop();
+      persistence2.stop();
+    } finally {
+      mock.close();
     }
   });
 });

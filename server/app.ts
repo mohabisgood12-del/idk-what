@@ -37,6 +37,8 @@ import {
   type Language,
   type Role,
 } from '../shared/contracts.ts';
+import { createDefense } from './lib/defense.ts';
+import { initPersistence, type SupabasePersistence } from './db/persistence.ts';
 import { createStore, type AppStore, type StoredSession, type StoredUser } from './store.ts';
 import { AppError, formatZodError } from './lib/errors.ts';
 import {
@@ -308,6 +310,39 @@ export async function createApp(customStore?: AppStore) {
   const sessionByTokenHash = new Map<string, StoredSession>();
   const loginThrottle = createLoginThrottle();
   const pendingRegistrations = new Set<string>();
+
+  // Passive anti-probing defense: decoy endpoints + honeytoken credentials + auto-ban of the
+  // source IP (see server/lib/defense.ts — it never attacks or fingerprints the caller).
+  const defense = createDefense({
+    enabled: process.env.DEFENSE_DECOYS_ENABLED !== 'false',
+    decoyAdminEmail: process.env.DECOY_ADMIN_EMAIL,
+    decoyAdminPassword: process.env.DECOY_ADMIN_PASSWORD,
+    decoyApiToken: process.env.DECOY_API_TOKEN,
+    onEvent: (event) => {
+      store.writeAudit({
+        actorId: null,
+        actorEmail: null,
+        action: event.kind,
+        entityType: 'Defense',
+        entityId: event.kind,
+        metadata: { ip: event.ip, method: event.method, path: event.path, detail: event.detail ?? null },
+        ipHash: event.ip ? hashIp(event.ip) : null,
+      });
+    },
+  });
+  app.use((req, res, next) => defense.middleware(req, res, next));
+
+  // Optional Supabase persistence (enabled when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set).
+  let persistence: SupabasePersistence | null = null;
+  // Any successful mutating request schedules a debounced diff-sync; periodic sync is a safety net.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      res.on('finish', () => {
+        if (persistence && res.statusCode < 400) persistence.schedule();
+      });
+    }
+    next();
+  });
 
   const revokeSession = (sessionId: string): void => {
     const sess = store.sessions.get(sessionId);
@@ -622,6 +657,11 @@ export async function createApp(customStore?: AppStore) {
     try {
       const input = parseBody(loginSchema, req.body);
       const email = input.email.toLowerCase();
+      // Decoy credentials that were never valid: log + ban the source (passive honeytoken).
+      if (defense.isHoneytokenLogin(email, input.password, req)) {
+        res.setHeader('Retry-After', String(24 * 3600));
+        throw new AppError(401, 'UNAUTHENTICATED', 'Invalid email or password');
+      }
       const retryAfter = loginThrottle.retryAfterSeconds(email);
       if (retryAfter > 0) {
         res.setHeader('Retry-After', String(retryAfter));
@@ -2552,5 +2592,18 @@ export async function createApp(customStore?: AppStore) {
     });
   });
 
-  return { app, store };
+  if (process.env.NODE_ENV !== 'test' && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      persistence = await initPersistence(store);
+      if (persistence) console.log('[HeritageAR] Supabase persistence enabled');
+    } catch (err) {
+      console.error(
+        '[HeritageAR] Supabase persistence unavailable, continuing in-memory:',
+        err instanceof Error ? err.message : 'unknown',
+      );
+      persistence = null;
+    }
+  }
+
+  return { app, store, persistence, defense };
 }
