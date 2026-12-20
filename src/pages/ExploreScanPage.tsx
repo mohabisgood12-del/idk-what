@@ -13,6 +13,7 @@ import {
 import { useApp } from '../context/AuthContext.tsx';
 import { UI_COPY, formatNumber, formatRegionLabel } from '../lib/i18n.ts';
 import { BuiltInCameraViewer } from '../components/BuiltInCameraViewer.tsx';
+import { EntityImage } from '../lib/domainArt.ts';
 import { SearchLoadingScreen } from '../components/SearchLoadingScreen.tsx';
 
 const REGION_TABS = [
@@ -298,16 +299,16 @@ export function ExploreScanPage() {
       <section className="glass-panel rounded-[2rem] px-6 sm:px-8 py-9 space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <p className="font-mono text-xs uppercase tracking-[0.14em] text-sky-300 flex items-center gap-2">
+            <p className="font-mono text-xs uppercase tracking-[0.14em] text-[#1D4ED8] flex items-center gap-2">
               <Globe2 className="w-3.5 h-3.5" />
               {isTr
                 ? `${fmtNum(dirStats.countries)} Ülke · ${fmtNum(dirStats.states)} İl/Eyalet · ${fmtNum(dirStats.cities)} İlçe & Şehir`
                 : `${fmtNum(dirStats.countries)} Countries · ${fmtNum(dirStats.states)} States · ${fmtNum(dirStats.cities)} Districts & Cities`}
             </p>
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white">
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020]">
               {isTr ? 'Dünyadaki herhangi bir ilçeyi tara' : 'Scan any district on Earth'}
             </h1>
-            <p className="text-sm text-slate-300 leading-relaxed">
+            <p className="text-sm text-slate-600 leading-relaxed">
               {isTr
                 ? 'Tüm 250 ülke, 4.963 il/eyalet ve 148.000+ ilçe/şehri anında gezin veya canlı OpenStreetMap aramasıyla en küçük köy ve mahalleyi bile tarayın.'
                 : 'Browse all 250 countries, 4,963 states/provinces, and 148,000+ districts/cities instantly, or scan any village via live OpenStreetMap search.'}
@@ -318,7 +319,7 @@ export function ExploreScanPage() {
             <button
               type="button"
               onClick={handleScanNow}
-              className="glass-btn-primary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-2xl cursor-pointer"
+              className="glass-button-primary inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-2xl cursor-pointer"
             >
               <LocateFixed className="w-3.5 h-3.5" />
               {isTr ? 'Konumumu tara' : 'Scan my location'}
@@ -328,8 +329,8 @@ export function ExploreScanPage() {
               onClick={() => setAutoScan((v) => !v)}
               className={`px-4 py-2.5 text-xs font-medium rounded-2xl border cursor-pointer transition-colors ${
                 autoScan
-                  ? 'bg-emerald-400/20 text-emerald-200 border-emerald-400/40'
-                  : 'glass-btn-secondary'
+                  ? 'bg-emerald-400/20 text-emerald-800 border-emerald-400/40'
+                  : 'glass-button'
               }`}
             >
               {autoScan
@@ -348,7 +349,7 @@ export function ExploreScanPage() {
             className="flex items-center gap-2 glass-input rounded-3xl p-1.5"
           >
             <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={query}
@@ -358,13 +359,13 @@ export function ExploreScanPage() {
                   setShowSuggestions(true);
                 }}
                 placeholder={isTr ? 'İlçe, şehir veya kasaba yazın…' : 'Type any district, city, or town…'}
-                className="w-full h-10 pl-10 pr-3 bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                className="w-full h-10 pl-10 pr-3 bg-transparent text-sm text-[#0B1020] placeholder:text-slate-500 focus:outline-none"
               />
             </div>
             <button
               type="submit"
               disabled={loading || query.trim().length < 2}
-              className="glass-btn-primary px-5 h-10 disabled:opacity-40 text-xs font-semibold rounded-2xl cursor-pointer shrink-0"
+              className="glass-button-primary px-5 h-10 disabled:opacity-40 text-xs font-semibold rounded-2xl cursor-pointer shrink-0"
             >
               {loading ? (isTr ? 'Taranıyor…' : 'Scanning…') : (isTr ? 'Dosyayı aç' : 'Open')}
             </button>
@@ -373,7 +374,7 @@ export function ExploreScanPage() {
           {showSuggestions && query.trim().length >= 2 && (suggestions.length > 0 || searchingHits) && (
             <div className="absolute z-30 left-0 right-0 mt-2 glass-nav rounded-3xl overflow-hidden">
               {searchingHits && suggestions.length === 0 && (
-                <p className="px-4 py-3 text-xs text-slate-400">{isTr ? 'Aranıyor…' : 'Searching…'}</p>
+                <p className="px-4 py-3 text-xs text-slate-500">{isTr ? 'Aranıyor…' : 'Searching…'}</p>
               )}
               {suggestions.map((hit, idx) => (
                 <button
@@ -386,13 +387,13 @@ export function ExploreScanPage() {
                       `/places/explore?lat=${hit.latitude}&lng=${hit.longitude}&name=${encodeURIComponent(hit.name)}`,
                     );
                   }}
-                  className="w-full text-left px-4 py-3 hover:bg-white/10 flex items-start justify-between gap-3 border-b border-white/8 last:border-b-0 cursor-pointer"
+                  className="w-full text-left px-4 py-3 hover:bg-slate-900/[0.05] flex items-start justify-between gap-3 border-b border-slate-200/85 last:border-b-0 cursor-pointer"
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-white truncate">{hit.name}</p>
-                    <p className="text-xs text-slate-400 truncate">{hit.displayName}</p>
+                    <p className="text-sm font-medium text-[#0B1020] truncate">{hit.name}</p>
+                    <p className="text-xs text-slate-500 truncate">{hit.displayName}</p>
                   </div>
-                  <span className="font-mono text-[10px] text-sky-300 bg-sky-400/15 px-2 py-0.5 rounded-md shrink-0 mt-0.5">
+                  <span className="font-mono text-[10px] text-[#1D4ED8] bg-sky-400/15 px-2.5 py-0.5 rounded-full shrink-0 mt-0.5">
                     {hit.type}
                   </span>
                 </button>
@@ -401,7 +402,7 @@ export function ExploreScanPage() {
           )}
         </div>
 
-        {gpsStatus && <p className="text-xs font-mono text-sky-300 tabular-nums">{gpsStatus}</p>}
+        {gpsStatus && <p className="text-xs font-mono text-[#1D4ED8] tabular-nums">{gpsStatus}</p>}
       </section>
 
       {error && (
@@ -409,7 +410,7 @@ export function ExploreScanPage() {
       )}
 
       {loading && (
-        <div className="glass-panel rounded-3xl p-12 text-center text-sm text-slate-300">
+        <div className="glass-panel rounded-3xl p-12 text-center text-sm text-slate-600">
           {isTr ? 'İlçe verileri, hava durumu, tarihçe ve mitoloji yükleniyor…' : 'Loading dossier…'}
         </div>
       )}
@@ -417,39 +418,34 @@ export function ExploreScanPage() {
       {!loading && dossier && (
         <div ref={dossierRef} className="space-y-6 scroll-mt-24">
           <article className="glass-panel rounded-[2rem] overflow-hidden grid grid-cols-1 lg:grid-cols-12">
-            <div className="lg:col-span-5 bg-slate-900/60 min-h-[250px]">
-              {dossier.thumbnailUrl ? (
-                <img
-                  src={dossier.thumbnailUrl}
-                  alt={dossier.placeName}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center font-mono text-xs text-slate-400 gap-2">
-                  <MapPin className="w-7 h-7 text-sky-300" />
-                  <span>{dossier.latitude.toFixed(4)}°, {dossier.longitude.toFixed(4)}°</span>
-                </div>
-              )}
+            <div className="lg:col-span-5 bg-white/75 min-h-[250px]">
+              <EntityImage
+                src={dossier.thumbnailUrl}
+                kind="district"
+                alt={dossier.placeName}
+                seed={`scan-main-${dossier.query}-${dossier.placeName}`}
+                className="w-full h-full object-cover"
+                priority
+              />
             </div>
 
             <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-5">
               <div className="space-y-2.5">
-                <p className="font-mono text-xs text-sky-300">
+                <p className="font-mono text-xs text-[#1D4ED8]">
                   {[dossier.suburb, dossier.district, dossier.city, dossier.country].filter(Boolean).join(' · ') || 'Global Location'}
                 </p>
-                <h2 className="font-display text-3xl sm:text-4xl font-semibold text-white">
+                <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020]">
                   {dossier.placeName}
                 </h2>
                 {dossier.summary && (
-                  <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">{dossier.summary}</p>
+                  <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">{dossier.summary}</p>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-white/10">
+              <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-200/85">
                 <Link
                   to={`/places/explore?lat=${dossier.latitude.toFixed(5)}&lng=${dossier.longitude.toFixed(5)}&name=${encodeURIComponent(dossier.placeName)}`}
-                  className="glass-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-2xl"
+                  className="glass-button-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-2xl"
                 >
                   <Box className="w-3.5 h-3.5" />
                   {isTr ? '3B Tam Sayfayı Aç' : 'Open 3D Page'}
@@ -457,7 +453,7 @@ export function ExploreScanPage() {
                 <button
                   type="button"
                   onClick={() => setShowArCam((v) => !v)}
-                  className="glass-btn-secondary px-4 py-2 text-xs font-semibold rounded-2xl cursor-pointer"
+                  className="glass-button px-4 py-2 text-xs font-semibold rounded-2xl cursor-pointer"
                 >
                   {showArCam ? (isTr ? 'AR kamerayı kapat' : 'Hide AR camera') : (isTr ? 'AR kamerayı aç' : 'Open AR camera')}
                 </button>
@@ -466,12 +462,12 @@ export function ExploreScanPage() {
                     href={dossier.wikipediaUrl}
                     target="_blank"
                     rel="noreferrer noopener"
-                    className="glass-btn-secondary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-2xl"
+                    className="glass-button inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-2xl"
                   >
                     Wikipedia <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 )}
-                <span className="font-mono text-[11px] text-slate-400 ml-auto tabular-nums">
+                <span className="font-mono text-[11px] text-slate-500 ml-auto tabular-nums">
                   {dossier.latitude.toFixed(4)}°, {dossier.longitude.toFixed(4)}°
                 </span>
               </div>
@@ -493,59 +489,59 @@ export function ExploreScanPage() {
           {dossier.weather && (
             <section className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div className="glass-panel rounded-3xl p-4">
-                <p className="text-xs text-slate-400">{isTr ? 'Sıcaklık' : 'Temperature'}</p>
-                <p className="font-mono text-2xl font-medium text-white tabular-nums mt-1">{dossier.weather.temperatureC}°C</p>
-                <p className="text-xs text-slate-300">{dossier.weather.conditionLabel}</p>
+                <p className="text-xs text-slate-500">{isTr ? 'Sıcaklık' : 'Temperature'}</p>
+                <p className="font-mono text-2xl font-medium text-[#0B1020] tabular-nums mt-1">{dossier.weather.temperatureC}°C</p>
+                <p className="text-xs text-slate-600">{dossier.weather.conditionLabel}</p>
               </div>
               <div className="glass-panel rounded-3xl p-4">
-                <p className="text-xs text-slate-400">{isTr ? 'Rüzgâr' : 'Wind'}</p>
-                <p className="font-mono text-2xl font-medium text-white tabular-nums mt-1">{dossier.weather.windKmh} km/h</p>
-                <p className="text-xs text-slate-300">{isTr ? `Hissedilen ${dossier.weather.feelsLikeC}°C` : `Feels like ${dossier.weather.feelsLikeC}°C`}</p>
+                <p className="text-xs text-slate-500">{isTr ? 'Rüzgâr' : 'Wind'}</p>
+                <p className="font-mono text-2xl font-medium text-[#0B1020] tabular-nums mt-1">{dossier.weather.windKmh} km/h</p>
+                <p className="text-xs text-slate-600">{isTr ? `Hissedilen ${dossier.weather.feelsLikeC}°C` : `Feels like ${dossier.weather.feelsLikeC}°C`}</p>
               </div>
               <div className="glass-panel rounded-3xl p-4">
-                <p className="text-xs text-slate-400">{isTr ? 'Bulutluluk' : 'Cloud cover'}</p>
-                <p className="font-mono text-2xl font-medium text-white tabular-nums mt-1">{dossier.weather.cloudCoverPct}%</p>
-                <p className="text-xs text-slate-300">{isTr ? `Nem %${dossier.weather.humidityPct}` : `Humidity ${dossier.weather.humidityPct}%`}</p>
+                <p className="text-xs text-slate-500">{isTr ? 'Bulutluluk' : 'Cloud cover'}</p>
+                <p className="font-mono text-2xl font-medium text-[#0B1020] tabular-nums mt-1">{dossier.weather.cloudCoverPct}%</p>
+                <p className="text-xs text-slate-600">{isTr ? `Nem %${dossier.weather.humidityPct}` : `Humidity ${dossier.weather.humidityPct}%`}</p>
               </div>
               <div className="glass-panel rounded-3xl p-4">
-                <p className="text-xs text-slate-400">{isTr ? 'Gün ışığı' : 'Daylight'}</p>
-                <p className="font-display text-2xl font-semibold text-white mt-1">{dossier.weather.isDay ? (isTr ? 'Gündüz' : 'Daytime') : (isTr ? 'Gece' : 'Nighttime')}</p>
-                <p className="text-xs text-slate-300">Open-Meteo</p>
+                <p className="text-xs text-slate-500">{isTr ? 'Gün ışığı' : 'Daylight'}</p>
+                <p className="font-display text-2xl font-semibold text-[#0B1020] mt-1">{dossier.weather.isDay ? (isTr ? 'Gündüz' : 'Daytime') : (isTr ? 'Gece' : 'Nighttime')}</p>
+                <p className="text-xs text-slate-600">Open-Meteo</p>
               </div>
             </section>
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <section className="lg:col-span-7 glass-panel rounded-3xl p-6 space-y-3">
-              <h3 className="font-display text-xl font-semibold text-white">
+              <h3 className="font-display text-xl font-semibold text-[#0B1020]">
                 {isTr ? 'Tarihçe ve Bağlam' : 'Deep History & Context'}
               </h3>
-              <p className="text-sm text-slate-300 whitespace-pre-line leading-relaxed">
+              <p className="text-sm text-slate-600 whitespace-pre-line leading-relaxed">
                 {dossier.extendedHistory || dossier.summary || 'Extended archive text is currently unavailable for this coordinate.'}
               </p>
             </section>
 
             <section className="lg:col-span-5 glass-panel rounded-3xl p-6 space-y-3">
-              <h3 className="font-display text-xl font-semibold text-white">
+              <h3 className="font-display text-xl font-semibold text-[#0B1020]">
                 {isTr ? 'Mitoloji ve Efsaneler' : 'Mythology & Legends'}
               </h3>
               {dossier.mythology.length === 0 ? (
-                <p className="text-sm text-slate-400">
+                <p className="text-sm text-slate-500">
                   {isTr ? 'Ayrı mitoloji kaydı bulunamadı.' : 'No separate folklore entries matched this district.'}
                 </p>
               ) : (
-                <div className="divide-y divide-white/10">
+                <div className="divide-y divide-slate-200/80">
                   {dossier.mythology.map((m, idx) => (
                     <div key={idx} className="py-3.5 space-y-1 first:pt-0">
                       <a
                         href={m.sourceUrl}
                         target="_blank"
                         rel="noreferrer noopener"
-                        className="font-display text-base font-semibold text-sky-300 hover:underline"
+                        className="font-display text-base font-semibold text-[#1D4ED8] hover:underline"
                       >
                         {m.title}
                       </a>
-                      <p className="text-xs text-slate-300/85 leading-relaxed">{m.excerpt}</p>
+                      <p className="text-xs text-slate-600 leading-relaxed">{m.excerpt}</p>
                     </div>
                   ))}
                 </div>
@@ -555,7 +551,7 @@ export function ExploreScanPage() {
 
           {dossier.nearbySites.length > 0 && (
             <section className="space-y-4">
-              <h3 className="font-display text-xl font-semibold text-white">
+              <h3 className="font-display text-xl font-semibold text-[#0B1020]">
                 {isTr ? `Yakındaki Eserler (${dossier.nearbySites.length})` : `Nearby Landmarks (${dossier.nearbySites.length})`}
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -567,28 +563,23 @@ export function ExploreScanPage() {
                     rel="noreferrer noopener"
                     className="group glass-card rounded-3xl overflow-hidden flex flex-col"
                   >
-                    <div className="aspect-[16/10] bg-slate-900/60 overflow-hidden">
-                      {site.thumbnailUrl ? (
-                        <img
-                          src={site.thumbnailUrl}
-                          alt={site.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center font-mono text-xs text-slate-400 tabular-nums">
-                          {site.distanceM < 1000 ? `${site.distanceM} m` : `${(site.distanceM / 1000).toFixed(1)} km`}
-                        </div>
-                      )}
+                    <div className="aspect-[16/10] bg-white/75 overflow-hidden">
+                      <EntityImage
+                        src={site.thumbnailUrl}
+                        kind="monument"
+                        alt={site.title}
+                        seed={`scan-site-${site.pageId}`}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      />
                     </div>
                     <div className="p-4 space-y-1">
-                      <p className="font-mono text-[11px] text-sky-300 tabular-nums">
+                      <p className="font-mono text-[11px] text-[#1D4ED8] tabular-nums">
                         {site.distanceM < 1000 ? `${site.distanceM} m` : `${(site.distanceM / 1000).toFixed(1)} km`}
                       </p>
-                      <h4 className="font-display text-base font-semibold text-white group-hover:text-sky-200">
+                      <h4 className="font-display text-base font-semibold text-[#0B1020] group-hover:text-blue-700">
                         {site.title}
                       </h4>
-                      {site.summary && <p className="text-xs text-slate-300/80 line-clamp-2">{site.summary}</p>}
+                      {site.summary && <p className="text-xs text-slate-600 line-clamp-2">{site.summary}</p>}
                     </div>
                   </a>
                 ))}
@@ -598,15 +589,15 @@ export function ExploreScanPage() {
         </div>
       )}
 
-      <section className="space-y-5 pt-4 border-t border-white/10">
+      <section className="space-y-5 pt-4 border-t border-slate-200/85">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="font-display text-2xl font-semibold text-white">
+            <h2 className="font-display text-2xl font-semibold text-[#0B1020]">
               {isTr
                 ? 'Tüm Dünya Ülke, İl ve İlçeleri Dizini'
                 : 'Complete World Countries, Provinces & Districts'}
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500">
               {isTr
                 ? `${fmtNum(dirStats.countries)} ülke, ${fmtNum(dirStats.states)} il/eyalet ve ${fmtNum(dirStats.cities)} ilçe/şehir çevrimdışı indekste hazır; köy ve mahalleler için yukarıdaki canlı aramayı kullanın.`
                 : `${fmtNum(dirStats.countries)} countries, ${fmtNum(dirStats.states)} states/provinces, and ${fmtNum(dirStats.cities)} districts/cities indexed locally. Use live search above for villages and neighborhoods.`}
@@ -614,7 +605,7 @@ export function ExploreScanPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex rounded-2xl border border-white/10 bg-white/5 p-1">
+            <div className="inline-flex rounded-2xl border border-slate-200/85 bg-slate-900/[0.05] p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -625,7 +616,7 @@ export function ExploreScanPage() {
                 className={`px-3 py-1 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                   !showingCities && dirMode === 'countries'
                     ? 'bg-white text-[#0B1220]'
-                    : 'text-slate-300 hover:text-white'
+                    : 'text-slate-600 hover:text-[#0B1020]'
                 }`}
               >
                 {isTr ? `Ülkeler (${fmtNum(dirStats.countries)})` : `Countries (${fmtNum(dirStats.countries)})`}
@@ -640,7 +631,7 @@ export function ExploreScanPage() {
                 className={`px-3 py-1 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                   dirMode === 'cities' && !selectedCountry
                     ? 'bg-white text-[#0B1220]'
-                    : 'text-slate-300 hover:text-white'
+                    : 'text-slate-600 hover:text-[#0B1020]'
                 }`}
               >
                 {isTr ? `Tüm İlçeler (${fmtNum(dirStats.cities)})` : `All Districts (${fmtNum(dirStats.cities)})`}
@@ -648,7 +639,7 @@ export function ExploreScanPage() {
             </div>
 
             <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={districtFilter}
@@ -660,7 +651,7 @@ export function ExploreScanPage() {
                       ? (isTr ? `${selectedCountry.name} illerinde ara…` : `Filter provinces in ${selectedCountry.name}…`)
                       : (isTr ? '148.000+ ilçe içinde ara…' : 'Search 148,000+ districts…')
                 }
-                className="w-full h-9 pl-9 pr-3 glass-input rounded-2xl text-xs placeholder:text-slate-400"
+                className="w-full h-9 pl-9 pr-3 glass-input rounded-2xl text-xs placeholder:text-slate-500"
               />
             </div>
           </div>
@@ -681,7 +672,7 @@ export function ExploreScanPage() {
                 className={`px-3.5 py-1.5 rounded-2xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
                   districtRegion === regionId
                     ? 'bg-white text-[#0B1220] border-white'
-                    : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/12'
+                    : 'bg-slate-900/[0.05] text-slate-600 border-slate-200/85 hover:bg-slate-900/[0.05]'
                 }`}
               >
                 {regionId === 'ALL' ? t.allRegions : formatRegionLabel(regionId, lang)}
@@ -702,7 +693,7 @@ export function ExploreScanPage() {
                   setDistrictFilter('');
                   setDirMode('countries');
                 }}
-                className="text-sky-300 hover:text-sky-200 font-medium cursor-pointer"
+                className="text-[#1D4ED8] hover:text-blue-700 font-medium cursor-pointer"
               >
                 {isTr ? 'Tüm Dünya' : 'All World'}
               </button>
@@ -716,7 +707,7 @@ export function ExploreScanPage() {
                       setDistrictFilter('');
                       setDirMode('countries');
                     }}
-                    className={`cursor-pointer ${selectedState ? 'text-sky-300 hover:text-sky-200 font-medium' : 'text-white font-semibold'}`}
+                    className={`cursor-pointer ${selectedState ? 'text-[#1D4ED8] hover:text-blue-700 font-medium' : 'text-[#0B1020] font-semibold'}`}
                   >
                     {selectedCountry.flag} {selectedCountry.name}
                   </button>
@@ -725,7 +716,7 @@ export function ExploreScanPage() {
               {selectedState && (
                 <>
                   <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                  <span className="text-white font-semibold">{selectedState.name}</span>
+                  <span className="text-[#0B1020] font-semibold">{selectedState.name}</span>
                 </>
               )}
             </div>
@@ -738,7 +729,7 @@ export function ExploreScanPage() {
                     setDistrictFilter('');
                     setDirMode(dirMode === 'cities' ? 'countries' : 'cities');
                   }}
-                  className="px-3 py-1 rounded-xl text-[11px] font-medium bg-white/10 hover:bg-white/20 text-white cursor-pointer transition-colors"
+                  className="px-3 py-1 rounded-xl text-[11px] font-medium bg-slate-900/[0.05] hover:bg-slate-900/[0.08] text-[#0B1020] cursor-pointer transition-colors"
                 >
                   {dirMode === 'cities'
                     ? (isTr ? `İller (${fmtNum(selectedCountry.stateCount)})` : `Provinces (${fmtNum(selectedCountry.stateCount)})`)
@@ -757,7 +748,7 @@ export function ExploreScanPage() {
                   }
                   setDistrictFilter('');
                 }}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-medium bg-white/6 hover:bg-white/14 text-slate-200 border border-white/10 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-medium bg-slate-900/[0.05] hover:bg-slate-900/[0.05] text-slate-800 border border-slate-200/85 cursor-pointer"
               >
                 <ArrowLeft className="w-3 h-3" />
                 {isTr ? 'Geri' : 'Back'}
@@ -786,15 +777,15 @@ export function ExploreScanPage() {
                     className="glass-card rounded-2xl text-left p-3.5 cursor-pointer flex items-center justify-between gap-2 group"
                   >
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate group-hover:text-sky-200">
+                      <p className="text-sm font-semibold text-[#0B1020] truncate group-hover:text-blue-700">
                         <span className="mr-1.5">{c.flag}</span>
                         {c.name}
                       </p>
-                      <p className="font-mono text-[11px] text-slate-400 tabular-nums mt-1">
+                      <p className="font-mono text-[11px] text-slate-500 tabular-nums mt-1">
                         {fmtNum(c.stateCount)} {isTr ? 'il' : 'states'} · {fmtNum(c.cityCount)} {isTr ? 'ilçe' : 'cities'}
                       </p>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-sky-300 shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-[#1D4ED8] shrink-0" />
                   </button>
                 ))}
               </div>
@@ -809,7 +800,7 @@ export function ExploreScanPage() {
               <SearchLoadingScreen compact />
             ) : states.length === 0 ? (
               <div className="glass-panel rounded-2xl p-6 text-center space-y-3">
-                <p className="text-xs text-slate-300">
+                <p className="text-xs text-slate-600">
                   {isTr ? 'Bu ülke için alt eyalet/il eşleşmedi.' : 'No provinces matched.'}
                 </p>
                 <button
@@ -818,7 +809,7 @@ export function ExploreScanPage() {
                     setDistrictFilter('');
                     setDirMode('cities');
                   }}
-                  className="glass-btn-primary px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
+                  className="glass-button-primary px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
                 >
                   {isTr ? 'Ülkenin Tüm İlçelerini Listele' : 'List All Districts in Country'}
                 </button>
@@ -841,12 +832,12 @@ export function ExploreScanPage() {
                     className="glass-card rounded-2xl text-left p-3.5 cursor-pointer flex items-center justify-between gap-2 group"
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-white truncate group-hover:text-sky-200">{s.name}</p>
-                      <p className="font-mono text-[11px] text-slate-400 tabular-nums mt-0.5">
+                      <p className="text-xs font-semibold text-[#0B1020] truncate group-hover:text-blue-700">{s.name}</p>
+                      <p className="font-mono text-[11px] text-slate-500 tabular-nums mt-0.5">
                         {fmtNum(s.cityCount)} {isTr ? 'ilçe / şehir' : 'districts'}
                       </p>
                     </div>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-300 shrink-0" />
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#1D4ED8] shrink-0" />
                   </button>
                 ))}
               </div>
@@ -857,7 +848,7 @@ export function ExploreScanPage() {
         {/* Level 3: Cities & Districts */}
         {showingCities && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+            <div className="flex items-center justify-between text-xs text-slate-500">
               <span className="font-mono tabular-nums">
                 {isTr
                   ? `${fmtNum(cities.length)} / ${fmtNum(citiesTotal)} ilçe ve şehir gösteriliyor`
@@ -869,7 +860,7 @@ export function ExploreScanPage() {
               <SearchLoadingScreen query={districtFilter} compact />
             ) : cities.length === 0 ? (
               <div className="glass-panel rounded-2xl p-6 text-center space-y-2">
-                <p className="text-xs text-slate-300">
+                <p className="text-xs text-slate-600">
                   {isTr
                     ? 'Yerel indekste sonuç bulunamadı. En küçük köy veya mahalle için yukarıdaki canlı aramayı kullanabilirsiniz.'
                     : 'No matches in the local index. Try the live OpenStreetMap search above for smaller towns or neighborhoods.'}
@@ -881,7 +872,7 @@ export function ExploreScanPage() {
                       setQuery(districtFilter.trim());
                       void runQuerySearch(districtFilter.trim());
                     }}
-                    className="glass-btn-primary px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer mt-2"
+                    className="glass-button-primary px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer mt-2"
                   >
                     {isTr ? `"${districtFilter.trim()}" canlı ara` : `Live scan "${districtFilter.trim()}"`}
                   </button>
@@ -897,10 +888,10 @@ export function ExploreScanPage() {
                       className="glass-card rounded-2xl text-left p-3 group block"
                     >
                       <div className="flex items-center justify-between gap-1">
-                        <p className="text-xs font-semibold text-white truncate group-hover:text-sky-200">{d.name}</p>
-                        <span className="font-mono text-[9px] text-sky-300/80 shrink-0">3B</span>
+                        <p className="text-xs font-semibold text-[#0B1020] truncate group-hover:text-blue-700">{d.name}</p>
+                        <span className="font-mono text-[9px] text-[#1D4ED8]/80 shrink-0">3B</span>
                       </div>
-                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
                         {d.countryFlag ? `${d.countryFlag} ` : ''}
                         {d.stateName && d.stateName !== d.countryName ? `${d.stateName}, ` : ''}
                         {d.countryName}
@@ -924,7 +915,7 @@ export function ExploreScanPage() {
                           q: districtFilter.trim() || undefined,
                         })
                       }
-                      className="glass-btn-secondary px-6 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      className="glass-button px-6 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       {citiesLoading
                         ? (isTr ? 'Yükleniyor…' : 'Loading…')

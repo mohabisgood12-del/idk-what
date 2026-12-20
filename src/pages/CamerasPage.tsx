@@ -7,6 +7,7 @@ import { api } from '../lib/api.ts';
 import { useApp } from '../context/AuthContext.tsx';
 import { UI_COPY, formatNumber, formatRegionLabel, formatStatusLabel } from '../lib/i18n.ts';
 import { BuiltInCameraViewer } from '../components/BuiltInCameraViewer.tsx';
+import { EntityImage, dedupeMediaUrls } from '../lib/domainArt.ts';
 
 function detectCameraRegion(cam: CameraDTO): string {
   const hay = `${cam.name} ${cam.publisher} ${cam.coverage}`.toLowerCase();
@@ -67,7 +68,7 @@ export function CamerasPage() {
     api
       .listCameras(category || undefined)
       .then((res) => {
-        setCameras(res.cameras);
+        setCameras(dedupeMediaUrls(res.cameras));
         setActiveCameraId((prev) => {
           if (requestedCam && res.cameras.some((c) => c.id === requestedCam)) return requestedCam;
           if (prev && res.cameras.some((c) => c.id === prev)) return prev;
@@ -94,14 +95,14 @@ export function CamerasPage() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 pb-12 space-y-6">
       <section className="glass-panel rounded-[2rem] px-6 sm:px-8 py-8 space-y-2.5">
-        <p className="font-mono text-xs uppercase tracking-[0.14em] text-sky-300 flex items-center gap-2">
+        <p className="font-mono text-xs uppercase tracking-[0.14em] text-[#1D4ED8] flex items-center gap-2">
           <Camera className="w-3.5 h-3.5" />
           {formatNumber(cameras.length, lang)} {t.cameras}
         </p>
-        <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white">
+        <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020]">
           {t.camerasTitle}
         </h1>
-        <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
+        <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
           {t.camerasSubtitle}
         </p>
       </section>
@@ -127,7 +128,7 @@ export function CamerasPage() {
                 className={`px-3 py-1.5 rounded-2xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
                   region === r
                     ? 'bg-white text-[#0B1220] border-white'
-                    : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/12'
+                    : 'bg-slate-900/[0.05] text-slate-600 border-slate-200/85 hover:bg-slate-900/[0.05]'
                 }`}
               >
                 {r === 'ALL' ? `${t.all} (${formatNumber(cameras.length, lang)})` : formatRegionLabel(r, lang)}
@@ -136,23 +137,23 @@ export function CamerasPage() {
           </div>
 
           <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-500 absolute start-3 top-1/2 -translate-y-1/2" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t.newsSearchPlaceholder}
-              className="w-full h-9 ps-9 pe-3 glass-input rounded-2xl text-xs placeholder:text-slate-400"
+              className="w-full h-9 ps-9 pe-3 glass-input rounded-2xl text-xs placeholder:text-slate-500"
             />
           </div>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pt-2 border-t border-white/10">
+        <div className="flex items-center gap-2 overflow-x-auto pt-2 border-t border-slate-200/85">
           <button
             type="button"
             onClick={() => setCategory('')}
             className={`px-3 py-1 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-              category === '' ? 'bg-sky-400/20 text-sky-200 border border-sky-400/30' : 'text-slate-400 hover:text-white'
+              category === '' ? 'bg-sky-400/20 text-blue-700 border border-sky-400/30' : 'text-slate-500 hover:text-white'
             }`}
           >
             {t.allCategories}
@@ -163,7 +164,7 @@ export function CamerasPage() {
               type="button"
               onClick={() => setCategory(cat)}
               className={`px-3 py-1 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                category === cat ? 'bg-sky-400/20 text-sky-200 border border-sky-400/30' : 'text-slate-400 hover:text-white'
+                category === cat ? 'bg-sky-400/20 text-blue-700 border border-sky-400/30' : 'text-slate-500 hover:text-white'
               }`}
             >
               {formatStatusLabel(cat)}
@@ -184,22 +185,33 @@ export function CamerasPage() {
             return (
               <article
                 key={cam.id}
-                className={`glass-card rounded-3xl p-5 flex flex-col justify-between gap-4 ${
-                  isActive ? 'border-sky-400/60 bg-white/10' : ''
+                className={`group glass-card rounded-3xl overflow-hidden flex flex-col justify-between ${
+                  isActive ? 'border-sky-400/60 bg-slate-900/[0.05]' : ''
                 }`}
               >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="text-sky-300">{formatRegionLabel(reg, lang)}</span>
-                    <span className="text-slate-400">{formatStatusLabel(cam.category, lang)}</span>
+                <div>
+                  <div className="aspect-[16/8] w-full overflow-hidden bg-white/75 border-b border-slate-200/85">
+                    <EntityImage
+                      src={cam.thumbnailUrl}
+                      kind="camera"
+                      alt={cam.name}
+                      seed={`cam-${cam.id}`}
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                    />
                   </div>
-                  <h2 className="font-display text-base font-semibold text-white leading-snug">
-                    {cam.name}
-                  </h2>
-                  <p className="text-xs text-slate-300/85 leading-relaxed line-clamp-2">{cam.coverage}</p>
+                  <div className="p-5 pb-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                      <span className="text-[#1D4ED8]">{formatRegionLabel(reg, lang)}</span>
+                      <span className="text-slate-500">{formatStatusLabel(cam.category, lang)}</span>
+                    </div>
+                    <h2 className="font-display text-base font-semibold text-[#0B1020] leading-snug">
+                      {cam.name}
+                    </h2>
+                    <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">{cam.coverage}</p>
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/10 text-xs">
+                <div className="flex items-center justify-between gap-3 mx-5 mb-5 pt-3 border-t border-slate-200/85 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -207,14 +219,14 @@ export function CamerasPage() {
                       viewerAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                     }}
                     className={`font-medium cursor-pointer ${
-                      isActive ? 'text-sky-300' : 'text-slate-200 hover:text-white'
+                      isActive ? 'text-[#1D4ED8]' : 'text-slate-800 hover:text-[#0B1020]'
                     }`}
                   >
                     {isActive ? t.done : t.explore}
                   </button>
                   <div className="flex items-center gap-3">
                     {cam.locationId && (
-                      <Link to={`/locations/${cam.locationId}`} className="text-slate-400 hover:text-white">
+                      <Link to={`/locations/${cam.locationId}`} className="text-slate-500 hover:text-[#0B1020]">
                         {t.openDossier}
                       </Link>
                     )}
@@ -222,7 +234,7 @@ export function CamerasPage() {
                       href={cam.viewerPageUrl}
                       target="_blank"
                       rel="noreferrer noopener"
-                      className="text-sky-300 inline-flex items-center gap-1 hover:underline"
+                      className="text-[#1D4ED8] inline-flex items-center gap-1 hover:underline"
                     >
                       {t.openOfficialPage} <ExternalLink className="w-3 h-3" />
                     </a>

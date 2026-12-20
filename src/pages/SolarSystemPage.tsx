@@ -231,17 +231,17 @@ export function SolarSystemPage() {
             <Orbit className="w-3.5 h-3.5" />
             {t.solarKicker}
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020]">
             {t.solarTitle}
           </h1>
-          <p className="text-sm text-slate-300">{t.solarDeck}</p>
+          <p className="text-sm text-slate-600">{t.solarDeck}</p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setPaused((v) => !v)}
-            className="glass-btn-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
+            className="glass-button-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
           >
             {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
             {paused ? t.solarResume : t.solarPause}
@@ -249,7 +249,7 @@ export function SolarSystemPage() {
           <button
             type="button"
             onClick={resetCamera}
-            className="glass-btn-secondary p-2.5 rounded-2xl cursor-pointer"
+            className="glass-button p-2.5 rounded-2xl cursor-pointer"
             title={t.solarReset}
           >
             <RotateCcw className="w-4 h-4" />
@@ -258,9 +258,9 @@ export function SolarSystemPage() {
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-8 glass-panel rounded-[2rem] overflow-hidden h-[440px] sm:h-[520px] border border-white/15">
+        <div className="lg:col-span-8 glass-panel rounded-[2rem] overflow-hidden h-[440px] sm:h-[520px] border border-slate-200/85">
           {webglFailed ? (
-            <div className="h-full flex items-center justify-center p-6 text-sm text-slate-300 text-center">
+            <div className="h-full flex items-center justify-center p-6 text-sm text-slate-600 text-center">
               {t.solarWebglError}
             </div>
           ) : (
@@ -272,32 +272,32 @@ export function SolarSystemPage() {
           <div className="glass-panel rounded-3xl p-6 space-y-4">
             <div className="flex items-center gap-3">
               <span
-                className="w-5 h-5 rounded-full shrink-0 border border-white/30"
+                className="w-5 h-5 rounded-full shrink-0 border border-slate-200/85"
                 style={{ backgroundColor: `#${selected.color.toString(16).padStart(6, '0')}` }}
               />
-              <h2 className="font-display text-2xl font-semibold text-white">
+              <h2 className="font-display text-2xl font-semibold text-[#0B1020]">
                 {getLocalizedPlanetName(selected.id, lang)}
               </h2>
             </div>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
               {getLocalizedPlanetFact(selected.id, lang)}
             </p>
-            <div className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-white/10">
+            <div className="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-200/85">
               <div>
-                <p className="text-slate-400">{t.solarDistance}</p>
-                <p className="font-mono text-white mt-0.5">{selected.distanceAu}</p>
+                <p className="text-slate-500">{t.solarDistance}</p>
+                <p className="font-mono text-[#0B1020] mt-0.5">{selected.distanceAu}</p>
               </div>
               <div>
-                <p className="text-slate-400">{t.solarPeriod}</p>
-                <p className="font-mono text-white mt-0.5">{selected.orbitalPeriod}</p>
+                <p className="text-slate-500">{t.solarPeriod}</p>
+                <p className="font-mono text-[#0B1020] mt-0.5">{selected.orbitalPeriod}</p>
               </div>
               <div>
-                <p className="text-slate-400">{t.solarDiameter}</p>
-                <p className="font-mono text-white mt-0.5">{selected.diameterKm}</p>
+                <p className="text-slate-500">{t.solarDiameter}</p>
+                <p className="font-mono text-[#0B1020] mt-0.5">{selected.diameterKm}</p>
               </div>
               <div>
-                <p className="text-slate-400">{t.solarMoons}</p>
-                <p className="font-mono text-white mt-0.5">{selected.moons}</p>
+                <p className="text-slate-500">{t.solarMoons}</p>
+                <p className="font-mono text-[#0B1020] mt-0.5">{selected.moons}</p>
               </div>
             </div>
           </div>
@@ -310,8 +310,8 @@ export function SolarSystemPage() {
                 onClick={() => setSelected(p)}
                 className={`px-3 py-2 rounded-2xl text-xs font-medium text-start flex items-center gap-2 cursor-pointer border transition-colors ${
                   selected.id === p.id
-                    ? 'bg-white/15 border-sky-300/50 text-white'
-                    : 'bg-white/5 border-white/8 text-slate-300 hover:bg-white/10'
+                    ? 'bg-slate-900/[0.05] border-sky-300/50 text-[#0B1020]'
+                    : 'bg-slate-900/[0.05] border-slate-200/85 text-slate-600 hover:bg-slate-900/[0.05]'
                 }`}
               >
                 <span

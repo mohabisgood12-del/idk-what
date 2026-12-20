@@ -1,122 +1,275 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Archive,
+  ArrowLeftRight,
+  AudioWaveform,
   Camera,
   Check,
   ChevronDown,
   Clock,
   Compass,
+  Frame,
+  Gamepad2,
   Globe,
+  GraduationCap,
   Hourglass,
   Landmark,
   Layers,
-  LogIn,
   Map as MapIcon,
   MapPin,
   Menu,
+  Moon,
   Newspaper,
   Orbit,
   PlusCircle,
   Radar,
   Route,
+  ScrollText,
   Search,
   Shield,
+  Smartphone,
   Sparkles,
+  Stamp,
+  Sun,
   User,
   Users,
-  X,
 } from 'lucide-react';
 import { useApp } from '../context/AuthContext.tsx';
+import { useTheme } from '../context/ThemeContext.tsx';
+import { CommandSearchModal } from './CommandSearchModal.tsx';
+import { DeepExplorationRail } from './DeepExplorationRail.tsx';
 import { LANGUAGE_LIST, LANGUAGE_META, UI_COPY } from '../lib/i18n.ts';
 import { EXTRA_COPY } from '../lib/extraCopy.ts';
+import { getProductCopy } from '../lib/productCopy.ts';
 import type { Language } from '../../shared/contracts.ts';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton.tsx';
+import { XpToast } from './XpToast.tsx';
+import { AiChatDrawer } from './AiChatDrawer.tsx';
+import { PageTransition, ScrollProgressBar } from './MotionPrimitives.tsx';
+import {
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogDescription,
+  GlassDialogTitle,
+  GlassDropdown,
+  GlassDropdownContent,
+  GlassDropdownItem,
+  GlassDropdownTrigger,
+  GlassTooltipProvider,
+} from './ui/GlassUI.tsx';
+import { PHOTOREALISTIC_MONUMENTS } from '../data/photorealisticMonuments.ts';
+import heritageLogo from '../assets/images/heritagear_logo_1797743040108.jpg';
+
+const SURPRISE_PROMPTS = [
+  'What hidden engineering secret makes the Hagia Sophia dome survive massive earthquakes?',
+  'Compare how Roman concrete underwater harbors outlast modern concrete.',
+  'How did Nabataean engineers carve Petra’s Treasury top-down without scaffolding?',
+  'What ancient pigments were worth more than their weight in gold?',
+  'Explain the optical illusions intentionally carved into the Parthenon.',
+  'How did medieval Baghdad’s House of Wisdom preserve and invent algebra?',
+];
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, lang, setLang } = useApp();
+  const { theme, toggleTheme } = useTheme();
+  const location = useLocation();
   const navigate = useNavigate();
   const t = UI_COPY[lang];
   const extra = EXTRA_COPY[lang];
+  const pc = getProductCopy(lang);
   const currentLangMeta = LANGUAGE_META[lang];
   const [menuOpen, setMenuOpen] = useState(false);
-  const [langOpen, setLangOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [langSearch, setLangSearch] = useState('');
-  const [headerQuery, setHeaderQuery] = useState('');
-  const langPopoverRef = useRef<HTMLDivElement | null>(null);
 
-  const handleHeaderSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = headerQuery.trim();
-    if (q.length >= 2) {
-      setMenuOpen(false);
-      setLangOpen(false);
-      navigate(`/research?q=${encodeURIComponent(q)}`);
-      setHeaderQuery('');
-    } else {
-      navigate('/research');
-    }
+  // Dynamic self-fitting floating bar measurement (prevents overflow at any size/language)
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const brandRef = useRef<HTMLAnchorElement | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const [barWidth, setBarWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.min(window.innerWidth - 32, 1440) : 1280,
+  );
+  const [visibleNavCount, setVisibleNavCount] = useState<number>(0);
+
+  const handleSurpriseMe = () => {
+    const pick = SURPRISE_PROMPTS[Math.floor(Math.random() * SURPRISE_PROMPTS.length)];
+    setMenuOpen(false);
+    navigate(`/assistant?q=${encodeURIComponent(pick)}`);
   };
 
-  useEffect(() => {
-    const onOutside = (ev: MouseEvent) => {
-      if (langPopoverRef.current && !langPopoverRef.current.contains(ev.target as Node)) {
-        setLangOpen(false);
-      }
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setLangOpen(false);
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutside);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, []);
+  const navLinks = useMemo(
+    () => [
+      { to: '/structures', label: lang === 'tr' ? 'Anıtlar' : 'Structures' },
+      { to: '/map', label: t.navMap },
+      { to: '/topics', label: lang === 'tr' ? 'Konular' : 'Topics' },
+      { to: '/figures', label: t.navFigures },
+      { to: '/learn', label: pc.navLearn },
+      { to: '/games', label: pc.navGames },
+      { to: '/assistant', label: lang === 'tr' ? 'Rehber' : 'Assistant' },
+    ],
+    [lang, t.navMap, t.navFigures, pc.navLearn, pc.navGames],
+  );
 
-  // Exactly 4 crisp page buttons promoted onto the floating bar alongside the Menu button
-  const floatingBarItems = [
-    { to: '/research', label: t.navResearch, icon: Search },
-    { to: '/categories', label: extra.navCategories, icon: Layers },
-    { to: '/figures', label: t.navFigures, icon: Users },
-    { to: '/provinces', label: extra.navProvinces, icon: MapPin },
-  ];
+  // Proportional sizing tiers derived strictly from the bar's own width (no layout feedback loop)
+  const isRoomy = barWidth >= 1320;
+  const isTight = barWidth < 920;
+  const showBrandText = barWidth >= 380;
+  const showSearchText = barWidth >= 660;
+  const showSearchKbd = barWidth >= 1180;
+  const showCamerasPassport = barWidth >= 1040;
+  const showSurpriseButton = barWidth >= 470;
+  const showSurpriseLabel = barWidth >= 880;
+  const navGapPx = isRoomy ? 18 : barWidth >= 1080 ? 14 : 10;
+  const navTextClass = isRoomy ? 'text-[13px]' : 'text-[12px]';
+  const controlHeightClass = isRoomy ? 'h-10' : isTight ? 'h-8' : 'h-9';
+  const iconBtnClass = isRoomy
+    ? 'w-10 h-10'
+    : isTight
+      ? 'w-8 h-8'
+      : 'w-9 h-9';
+  const iconSizeClass = isTight ? 'w-3.5 h-3.5' : 'w-4 h-4';
+  const searchWidthClass =
+    barWidth >= 1380
+      ? 'w-[220px]'
+      : barWidth >= 1180
+        ? 'w-[186px]'
+        : barWidth >= 920
+          ? 'w-[152px]'
+          : barWidth >= 660
+            ? 'w-[128px]'
+            : isTight
+              ? 'w-8 px-0 justify-center'
+              : 'w-9 px-0 justify-center';
+
+  const recomputeNavFit = useCallback(() => {
+    const barEl = barRef.current;
+    if (!barEl) return;
+    const width = barEl.clientWidth;
+    setBarWidth((prev) => (Math.abs(prev - width) >= 1 ? width : prev));
+
+    const style = window.getComputedStyle(barEl);
+    const padL = parseFloat(style.paddingLeft) || 0;
+    const padR = parseFloat(style.paddingRight) || 0;
+    const innerWidth = width - padL - padR;
+
+    const brandW = brandRef.current?.getBoundingClientRect().width ?? 140;
+    const actionsW = actionsRef.current?.getBoundingClientRect().width ?? 280;
+    const safetyGap = width >= 1320 ? 52 : width >= 920 ? 40 : 28;
+    const available = innerWidth - brandW - actionsW - safetyGap;
+
+    const measureEl = measureRef.current;
+    if (!measureEl || available < 40) {
+      setVisibleNavCount(0);
+      return;
+    }
+
+    const items = Array.from(measureEl.children) as HTMLElement[];
+    let used = 0;
+    let count = 0;
+    for (let i = 0; i < items.length; i++) {
+      const itemW = items[i].getBoundingClientRect().width;
+      const needed = used + (count > 0 ? navGapPx : 0) + itemW;
+      if (needed <= available) {
+        used = needed;
+        count++;
+      } else {
+        break;
+      }
+    }
+    setVisibleNavCount((prev) => (prev !== count ? count : prev));
+  }, [navGapPx]);
+
+  useLayoutEffect(() => {
+    recomputeNavFit();
+  }, [
+    recomputeNavFit,
+    lang,
+    navLinks,
+    barWidth,
+    showBrandText,
+    showSearchText,
+    showSearchKbd,
+    showCamerasPassport,
+    showSurpriseButton,
+    showSurpriseLabel,
+  ]);
+
+  useEffect(() => {
+    const barEl = barRef.current;
+    if (!barEl || typeof ResizeObserver === 'undefined') {
+      const onResize = () => recomputeNavFit();
+      window.addEventListener('resize', onResize);
+      return () => window.removeEventListener('resize', onResize);
+    }
+
+    const ro = new ResizeObserver(() => {
+      recomputeNavFit();
+    });
+    ro.observe(barEl);
+    if (brandRef.current) ro.observe(brandRef.current);
+    if (actionsRef.current) ro.observe(actionsRef.current);
+    if (measureRef.current) ro.observe(measureRef.current);
+
+    let cancelled = false;
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) recomputeNavFit();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
+  }, [recomputeNavFit]);
+
+  const visibleNavLinks = navLinks.slice(0, visibleNavCount);
 
   const menuGroups = [
     {
       heading: extra.menuGroupCategories,
       items: [
-        { to: '/categories', label: extra.navCategories, icon: Layers },
+        { to: '/topics', label: lang === 'tr' ? 'Konular' : 'Topics', icon: Layers },
+        { to: '/topics/architecture', label: lang === 'tr' ? 'Mühendislik ve Kubbeler' : 'Engineering & Vaults', icon: Landmark },
+        { to: '/topics/scholars', label: lang === 'tr' ? 'Bilgin Meclisleri' : 'Scholar Salons', icon: Users },
+        { to: '/topics/pigments', label: lang === 'tr' ? 'Renk ve Atölye' : 'Pigments & Atelier', icon: Sparkles },
+        { to: '/topics/scripts', label: lang === 'tr' ? 'Yazıt ve Şifreler' : 'Scripts & Ciphers', icon: ScrollText },
+        { to: '/topics/trade', label: lang === 'tr' ? 'Ticaret ve Rotalar' : 'Trade & Voyages', icon: Route },
+        { to: '/topics/acoustics-skies', label: lang === 'tr' ? 'Akustik ve Gökyüzü' : 'Acoustics & Skies', icon: AudioWaveform },
         { to: '/figures', label: t.navFigures, icon: Users },
         { to: '/civilizations', label: t.navCivilizations, icon: Landmark },
         { to: '/provinces', label: extra.navProvinces, icon: MapPin },
         { to: '/eras', label: extra.navEras, icon: Hourglass },
-        { to: '/scan', label: t.navDistricts, icon: Radar },
-        { to: '/collections/architecture', label: extra.topics.architecture, icon: Sparkles },
-        { to: '/collections/unesco', label: extra.topics.unesco, icon: Globe },
       ],
     },
     {
       heading: extra.menuGroupWorld,
       items: [
         { to: '/', label: t.navAtlas, icon: Compass },
+        { to: '/structures', label: lang === 'tr' ? '3B Anıt Sahnesi' : 'Structures 3D', icon: Layers },
         { to: '/map', label: t.navMap, icon: MapIcon },
         { to: '/cameras', label: t.navCameras, icon: Camera },
+        { to: '/voyages', label: pc.navVoyages, icon: Route },
+        { to: '/chronicle', label: pc.navChronicle, icon: ScrollText },
         { to: '/timeline', label: t.navTimeline, icon: Clock },
         { to: '/solar-system', label: t.navSolar, icon: Orbit },
         { to: '/monitor', label: t.navNews, icon: Newspaper },
+        { to: '/scan', label: t.navDistricts, icon: Radar },
       ],
     },
     {
       heading: extra.menuGroupTools,
       items: [
         { to: '/research', label: t.navResearch, icon: Search },
+        { to: '/assistant', label: lang === 'tr' ? 'Yapay Zekâ Rehberi' : 'AI Guide', icon: Sparkles },
+        { to: '/learn', label: pc.navLearn, icon: GraduationCap },
+        { to: '/games', label: pc.navGames, icon: Gamepad2 },
+        { to: '/studio', label: pc.navStudio, icon: ArrowLeftRight },
+        { to: '/curate', label: pc.navCurate, icon: Frame },
+        { to: '/soundscape', label: pc.navSoundscape, icon: AudioWaveform },
+        { to: '/passport', label: pc.navPassport, icon: Stamp },
         { to: '/quests', label: t.navQuests, icon: Route },
-        { to: '/assistant', label: t.navArchive, icon: Archive },
         { to: '/submit', label: t.contribute, icon: PlusCircle },
         { to: '/privacy', label: t.privacy, icon: Shield },
         { to: user ? '/profile' : '/auth', label: user ? user.displayName : t.signIn, icon: User },
@@ -140,331 +293,386 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const handleSelectLang = (code: Language) => {
     setLang(code);
-    setLangOpen(false);
     setLangSearch('');
   };
 
   return (
-    <div className="min-h-screen flex flex-col text-slate-100" dir={t.dir}>
-      {/* Clean Frosted Glass Floating Top Bar */}
-      <header className="sticky top-0 z-40 px-3 sm:px-5 pt-3 pb-2 pointer-events-none">
-        <div className="pointer-events-auto max-w-[1600px] w-full mx-auto h-15 px-3.5 sm:px-5 glass-nav rounded-3xl flex items-center justify-between gap-3 xl:gap-4">
-          {/* Logo text is strictly immutable across all languages */}
-          <Link
-            to="/"
-            translate="no"
-            data-no-translate="true"
-            className="flex items-center gap-2 font-display text-lg font-semibold tracking-tight text-white whitespace-nowrap shrink-0"
-          >
-            <img src="/icon.svg" alt="" className="w-7 h-7 rounded-xl opacity-95 shrink-0" />
-            <span translate="no" data-no-translate="true">HeritageAR</span>
-          </Link>
+    <GlassTooltipProvider>
+      <div className="min-h-screen flex flex-col text-[#0B1020] relative" dir={t.dir}>
+        <ScrollProgressBar />
 
-          {/* Research button stays visible even on smaller/non-fullscreen windows */}
-          <NavLink
-            to="/research"
-            className={({ isActive }) =>
-              `hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'bg-white/16 text-white border border-white/20'
-                  : 'text-slate-200 bg-white/6 border border-white/10 hover:text-white hover:bg-white/12'
-              }`
-            }
-          >
-            <Search className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-            <span>{t.navResearch}</span>
-          </NavLink>
-
-          {/* Remaining 3 floating buttons + quick search only appear on wide/full-screen windows (xl+) */}
-          <div className="hidden xl:flex items-center flex-1 min-w-0 gap-3 px-1">
-            <nav
-              className="flex items-center gap-1.5 shrink-0"
-              aria-label="Main navigation"
-            >
-              {floatingBarItems
-                .filter((item) => item.to !== '/research')
-                .map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      className={({ isActive }) =>
-                        `inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          isActive
-                            ? 'bg-white/16 text-white border border-white/20'
-                            : 'text-slate-300 border border-transparent hover:text-white hover:bg-white/10'
-                        }`
-                      }
-                    >
-                      <Icon className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                      <span>{item.label}</span>
-                    </NavLink>
-                  );
-                })}
-            </nav>
-
-            {/* Quick global search expands cleanly to fill wide/full-screen space */}
-            <form
-              onSubmit={handleHeaderSearch}
-              className="flex items-center flex-1 min-w-[200px] relative"
-              role="search"
-            >
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3.5 pointer-events-none" />
-              <input
-                type="search"
-                value={headerQuery}
-                onChange={(e) => setHeaderQuery(e.target.value)}
-                placeholder={t.researchPlaceholder}
-                className="w-full h-9 ps-9 pe-3 glass-input rounded-2xl text-xs text-white placeholder:text-slate-400"
-              />
-            </form>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Searchable 24-language switcher */}
-            <div className="relative" ref={langPopoverRef}>
-              <button
-                type="button"
-                onClick={() => setLangOpen((v) => !v)}
-                aria-haspopup="listbox"
-                aria-expanded={langOpen}
-                aria-label={t.language}
-                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-2xl bg-white/8 hover:bg-white/14 border border-white/12 text-xs font-medium text-slate-100 cursor-pointer transition-colors whitespace-nowrap"
-              >
-                <Globe className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                <span className="hidden sm:inline text-xs leading-none">{currentLangMeta.flag}</span>
-                <span className="uppercase font-mono text-[11px]">{lang}</span>
-                <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${langOpen ? 'rotate-180' : ''}`} />
-              </button>
-
-              {langOpen && (
-                <div
-                  className="absolute top-full mt-2 w-72 max-h-[70vh] flex flex-col glass-nav rounded-3xl p-3 z-50 end-0"
-                >
-                  <div className="relative mb-2">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={langSearch}
-                      onChange={(e) => setLangSearch(e.target.value)}
-                      placeholder={t.searchLanguage}
-                      autoFocus
-                      className="w-full h-9 ps-8 pe-3 glass-input rounded-2xl text-xs placeholder:text-slate-400"
-                    />
-                  </div>
-                  <div className="overflow-y-auto grid grid-cols-1 gap-0.5 pe-0.5" role="listbox">
-                    {filteredLanguages.map((l) => {
-                      const active = l.code === lang;
-                      return (
-                        <button
-                          key={l.code}
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          onClick={() => handleSelectLang(l.code)}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl text-xs cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-sky-400/20 text-white border border-sky-300/35'
-                              : 'text-slate-200 hover:bg-white/10 border border-transparent'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span className="text-sm leading-none shrink-0">{l.flag}</span>
-                            <span className="font-medium truncate">{l.nativeName}</span>
-                            <span className="text-[10px] text-slate-400 truncate">({l.englishName})</span>
-                          </span>
-                          <span className="flex items-center gap-1 shrink-0">
-                            {l.dir === 'rtl' && (
-                              <span className="text-[9px] font-mono px-1 rounded bg-white/10 text-slate-300">RTL</span>
-                            )}
-                            {active && <Check className="w-3.5 h-3.5 text-sky-300" />}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <Link
-              to={user ? '/profile' : '/auth'}
-              className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-2xl whitespace-nowrap shrink-0"
-            >
-              {user ? <User className="w-3.5 h-3.5 text-sky-300" /> : <LogIn className="w-3.5 h-3.5 text-sky-300" />}
-              <span className="max-w-[96px] truncate hidden sm:inline">
-                {user ? user.displayName : t.signIn}
-              </span>
-            </Link>
-
-            {/* Menu button visible on both desktop and mobile */}
-            <button
-              type="button"
-              onClick={() => setMenuOpen((v) => !v)}
-              aria-label={t.menu}
-              aria-expanded={menuOpen}
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-2xl cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-              <span className="hidden sm:inline">{t.menu}</span>
-            </button>
-          </div>
+        {/* Soft harmonized ambient orbs behind glass */}
+        <div aria-hidden="true" className="fixed inset-0 -z-10 pointer-events-none overflow-hidden">
+          <div className="daylight-orb-a absolute -top-28 -start-24 w-[620px] h-[620px] rounded-full bg-[radial-gradient(circle,rgba(30,64,175,0.14)_0%,transparent_70%)] dark:bg-[radial-gradient(circle,rgba(96,165,250,0.18)_0%,transparent_70%)] blur-3xl" />
+          <div className="daylight-orb-b absolute top-12 -end-20 w-[540px] h-[540px] rounded-full bg-[radial-gradient(circle,rgba(180,83,9,0.08)_0%,transparent_70%)] dark:bg-[radial-gradient(circle,rgba(251,191,36,0.08)_0%,transparent_70%)] blur-3xl" />
+          <div className="daylight-orb-a absolute bottom-0 start-1/3 w-[580px] h-[460px] rounded-full bg-[radial-gradient(circle,rgba(59,130,246,0.10)_0%,transparent_70%)] dark:bg-[radial-gradient(circle,rgba(59,130,246,0.14)_0%,transparent_70%)] blur-3xl" />
         </div>
 
-        {/* Full Frosted-Glass Menu Panel with Android Install Button */}
-        {menuOpen && (
-          <div className="pointer-events-auto max-w-[1600px] mx-auto mt-2 glass-nav rounded-3xl p-4 sm:p-6 space-y-5 max-h-[82vh] overflow-y-auto">
-            {/* Android / App Direct Install Strip inside Menu */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10">
-              <div className="space-y-0.5 min-w-0">
-                <p className="font-display text-sm font-semibold text-white">
-                  {extra.installModalTitle}
-                </p>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  {extra.installModalDesc}
-                </p>
+        {/* Clean 3-Zone Self-Fitting Luminous Frosted Glass Top Bar */}
+        <header className="sticky top-0 z-40 px-2 sm:px-5 lg:px-6 pt-2.5 sm:pt-3 pb-2 pointer-events-none">
+          {/* Hidden single-line measurement row so exact translated widths never overflow */}
+          <div
+            ref={measureRef}
+            aria-hidden="true"
+            className={`invisible pointer-events-none fixed -top-[9999px] left-0 flex items-center whitespace-nowrap font-semibold ${navTextClass}`}
+            style={{ gap: `${navGapPx}px` }}
+          >
+            {navLinks.map((item) => (
+              <span key={item.to} className="whitespace-nowrap">
+                {item.label}
+              </span>
+            ))}
+          </div>
+
+          <div
+            ref={barRef}
+            className={`pointer-events-auto max-w-[1440px] mx-auto w-full glass-nav rounded-full flex items-center justify-between transition-[height,padding] duration-200 ${
+              isRoomy
+                ? 'h-16 px-5 gap-4'
+                : isTight
+                  ? 'h-[52px] px-2.5 gap-2'
+                  : 'h-14 px-3.5 gap-3'
+            }`}
+          >
+            {/* Zone 1: Brand wordmark */}
+            <Link
+              ref={brandRef}
+              to="/"
+              translate="no"
+              data-no-translate="true"
+              className={`flex items-center font-display font-extrabold tracking-tight text-[#111318] dark:text-[#F5F3EF] whitespace-nowrap shrink-0 ${
+                isTight ? 'gap-2 text-[15px]' : 'gap-2.5 text-[17px]'
+              }`}
+            >
+              <img
+                src={heritageLogo}
+                alt="HeritageAR"
+                referrerPolicy="no-referrer"
+                className={`rounded-full object-cover shadow-sm border border-stone-900/10 dark:border-white/20 shrink-0 ${
+                  isTight ? 'w-7 h-7' : 'w-8 h-8'
+                }`}
+              />
+              {showBrandText && (
+                <span translate="no" data-no-translate="true">
+                  HeritageAR
+                </span>
+              )}
+            </Link>
+
+            {/* Zone 2: Auto-fitted single-line navigation links */}
+            {visibleNavLinks.length > 0 && (
+              <nav
+                aria-label="Primary navigation"
+                className="flex-1 min-w-0 flex items-center justify-center overflow-hidden"
+                style={{ gap: `${navGapPx}px` }}
+              >
+                {visibleNavLinks.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    className={({ isActive }) =>
+                      `${navTextClass} font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                        isActive
+                          ? 'text-[#9A6324] dark:text-[#E2B46A]'
+                          : 'text-stone-600 dark:text-stone-300 hover:text-[#111318] dark:hover:text-white'
+                      }`
+                    }
+                  >
+                    {item.label}
+                  </NavLink>
+                ))}
+              </nav>
+            )}
+
+            {/* Zone 3: Fluid Spotlight Search + adaptive quick actions + Theme + Surprise Me + Language + Menu */}
+            <div
+              ref={actionsRef}
+              className={`flex items-center shrink-0 ${isTight ? 'gap-1' : 'gap-1.5'}`}
+            >
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Open Spotlight Search"
+                className={`inline-flex items-center rounded-full bg-stone-900/[0.06] dark:bg-white/[0.09] border border-stone-900/12 dark:border-white/15 font-medium text-stone-600 dark:text-stone-300 hover:bg-stone-900/[0.1] dark:hover:bg-white/[0.14] hover:border-[#9A6324]/40 dark:hover:border-[#E2B46A]/45 transition-all cursor-pointer shrink-0 ${controlHeightClass} ${searchWidthClass} ${
+                  showSearchText ? 'justify-between gap-2 px-3 text-[12px] lg:text-[13px]' : ''
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Search className={`${iconSizeClass} text-[#9A6324] dark:text-[#E2B46A] shrink-0`} />
+                  {showSearchText && (
+                    <span className="truncate">
+                      {lang === 'tr' ? (barWidth >= 1180 ? 'Anıt, konu, kişi ara…' : 'Atlas ara…') : barWidth >= 1180 ? 'Search atlas…' : 'Search…'}
+                    </span>
+                  )}
+                </span>
+                {showSearchKbd && (
+                  <kbd
+                    translate="no"
+                    data-no-translate="true"
+                    className="inline-flex items-center h-5 px-1.5 rounded-md bg-white/75 dark:bg-white/10 border border-stone-900/10 dark:border-white/15 text-[10px] font-mono text-stone-500 dark:text-stone-300 shrink-0"
+                  >
+                    ⌘K
+                  </kbd>
+                )}
+              </button>
+
+              {showCamerasPassport && (
+                <>
+                  <Link
+                    to="/cameras"
+                    aria-label={t.navCameras}
+                    title={t.navCameras}
+                    className={`inline-flex items-center justify-center rounded-full bg-stone-900/[0.05] dark:bg-white/[0.08] border border-stone-900/10 dark:border-white/15 text-[#111318] dark:text-[#F5F3EF] hover:bg-stone-900/[0.1] dark:hover:bg-white/[0.14] transition-colors shrink-0 ${iconBtnClass}`}
+                  >
+                    <Camera className={iconSizeClass} />
+                  </Link>
+
+                  <Link
+                    to="/passport"
+                    aria-label={pc.navPassport}
+                    title={pc.navPassport}
+                    className={`inline-flex items-center justify-center rounded-full bg-stone-900/[0.05] dark:bg-white/[0.08] border border-stone-900/10 dark:border-white/15 text-[#111318] dark:text-[#F5F3EF] hover:bg-stone-900/[0.1] dark:hover:bg-white/[0.14] transition-colors shrink-0 ${iconBtnClass}`}
+                  >
+                    <Stamp className={iconSizeClass} />
+                  </Link>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+                className={`inline-flex items-center justify-center rounded-full bg-stone-900/[0.05] dark:bg-white/[0.08] border border-stone-900/10 dark:border-white/15 text-[#111318] dark:text-[#E2B46A] hover:bg-stone-900/[0.1] dark:hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0 ${iconBtnClass}`}
+              >
+                {theme === 'dark' ? <Sun className={iconSizeClass} /> : <Moon className={iconSizeClass} />}
+              </button>
+
+              {showSurpriseButton && (
+                <button
+                  type="button"
+                  onClick={handleSurpriseMe}
+                  title={lang === 'tr' ? 'Beni Şaşırt' : 'Surprise Me'}
+                  aria-label={lang === 'tr' ? 'Beni Şaşırt' : 'Surprise Me'}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full bg-[#111318] dark:bg-[#F5F3EF] text-[#FAF8F4] dark:text-[#111318] text-xs font-semibold hover:bg-[#262933] dark:hover:bg-white shadow-[0_6px_18px_rgba(15,17,22,0.18)] transition-all cursor-pointer whitespace-nowrap shrink-0 ${controlHeightClass} ${
+                    showSurpriseLabel ? (isRoomy ? 'px-4' : 'px-3') : iconBtnClass
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#E2B46A] dark:text-[#9A6324] shrink-0" />
+                  {showSurpriseLabel && <span>{lang === 'tr' ? 'Beni Şaşırt' : 'Surprise Me'}</span>}
+                </button>
+              )}
+
+              {/* Radix Language Dropdown */}
+              <GlassDropdown>
+                <GlassDropdownTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Language"
+                    className={`inline-flex items-center gap-1 rounded-full bg-stone-900/[0.05] dark:bg-white/[0.08] border border-stone-900/10 dark:border-white/15 font-semibold text-[#111318] dark:text-[#F5F3EF] hover:bg-stone-900/[0.1] dark:hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0 ${controlHeightClass} ${
+                      isTight ? 'px-2 text-[11px]' : 'px-2.5 text-xs'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5 text-[#9A6324] dark:text-[#E2B46A] shrink-0" />
+                    <span className="uppercase">{currentLangMeta.code}</span>
+                    <ChevronDown className="w-3 h-3 text-stone-500 dark:text-stone-300 shrink-0" />
+                  </button>
+                </GlassDropdownTrigger>
+                <GlassDropdownContent align="end" className="w-60 p-2 dark:bg-[#111318]/95 dark:border-white/15 dark:text-[#F5F3EF]">
+                  <input
+                    type="search"
+                    value={langSearch}
+                    onChange={(e) => setLangSearch(e.target.value)}
+                    placeholder="Filter languages..."
+                    className="w-full h-8 px-3 mb-1.5 rounded-xl bg-stone-900/[0.06] dark:bg-white/10 text-xs text-[#111318] dark:text-white placeholder:text-stone-400 focus:outline-none"
+                  />
+                  <div className="max-h-60 overflow-y-auto space-y-0.5">
+                    {filteredLanguages.map((l) => (
+                      <GlassDropdownItem
+                        key={l.code}
+                        onSelect={() => handleSelectLang(l.code)}
+                        className="justify-between text-xs dark:focus:bg-white/10"
+                      >
+                        <span translate="no" data-no-translate="true">
+                          {l.nativeName}{' '}
+                          <span className="text-stone-400">({l.code.toUpperCase()})</span>
+                        </span>
+                        {l.code === lang && <Check className="w-3.5 h-3.5 text-[#9A6324] dark:text-[#E2B46A]" />}
+                      </GlassDropdownItem>
+                    ))}
+                  </div>
+                </GlassDropdownContent>
+              </GlassDropdown>
+
+              <button
+                type="button"
+                onClick={() => setMenuOpen(true)}
+                aria-label="Open directory menu"
+                className={`inline-flex items-center justify-center rounded-full bg-stone-900/[0.05] dark:bg-white/[0.08] border border-stone-900/10 dark:border-white/15 text-[#111318] dark:text-[#F5F3EF] hover:bg-stone-900/[0.1] dark:hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0 ${iconBtnClass}`}
+              >
+                <Menu className={iconSizeClass} />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Full Directory Radix Dialog */}
+        <GlassDialog open={menuOpen} onOpenChange={setMenuOpen}>
+          <GlassDialogContent className="max-w-4xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 pr-10">
+              <div>
+                <GlassDialogTitle>{lang === 'tr' ? 'Tüm Atlas Sayfaları' : 'Atlas Directory'}</GlassDialogTitle>
+                <GlassDialogDescription>
+                  {lang === 'tr'
+                    ? 'Tüm konular, anıtlar, haritalar ve etkileşimli araçlara doğrudan ulaşın.'
+                    : 'Jump directly to any topic, monument showcase, map, or interactive tool.'}
+                </GlassDialogDescription>
               </div>
-              <PWAInstallButton variant="menu" />
+              <PWAInstallButton compact />
             </div>
 
-            {/* Grouped Navigation Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mt-6">
               {menuGroups.map((group) => (
-                <div key={group.heading} className="space-y-2.5">
-                  <p className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                <div key={group.heading} className="space-y-2">
+                  <h3 className="text-xs font-semibold text-slate-500 px-2">
                     {group.heading}
-                  </p>
-                  <nav className="grid grid-cols-2 gap-2" aria-label={group.heading}>
+                  </h3>
+                  <div className="space-y-0.5">
                     {group.items.map((item) => {
                       const Icon = item.icon;
                       return (
-                        <NavLink
-                          key={item.to}
+                        <Link
+                          key={`${group.heading}-${item.to}`}
                           to={item.to}
-                          end={item.to === '/'}
                           onClick={() => setMenuOpen(false)}
-                          className={({ isActive }) =>
-                            `flex items-center gap-2 px-3 py-2.5 rounded-2xl text-xs font-medium border transition-colors ${
-                              isActive
-                                ? 'bg-white/16 text-white border-white/24'
-                                : 'bg-white/5 text-slate-200 border-white/10 hover:bg-white/12 hover:text-white'
-                            }`
-                          }
+                          className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-sm font-medium text-[#0B1020] hover:bg-slate-900/[0.06] transition-colors"
                         >
-                          <Icon className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                          <Icon className="w-4 h-4 text-[#1D4ED8] shrink-0" />
                           <span className="truncate">{item.label}</span>
-                        </NavLink>
+                        </Link>
                       );
                     })}
-                  </nav>
+                  </div>
                 </div>
               ))}
             </div>
 
-            {/* Quick 24-language grid inside menu */}
-            <div className="pt-4 border-t border-white/10 space-y-2.5">
-              <p className="text-[11px] font-mono uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Globe className="w-3.5 h-3.5 text-sky-300" />
-                {t.language} ({LANGUAGE_LIST.length})
-              </p>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-1.5">
-                {LANGUAGE_LIST.map((l) => (
-                  <button
-                    key={l.code}
-                    type="button"
-                    onClick={() => {
-                      handleSelectLang(l.code);
-                      setMenuOpen(false);
-                    }}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium cursor-pointer border transition-colors ${
-                      lang === l.code
-                        ? 'bg-sky-400/22 text-white border-sky-300/40'
-                        : 'bg-white/5 text-slate-300 border-white/8 hover:bg-white/12 hover:text-white'
-                    }`}
+            <div className="mt-6 pt-5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <PWAInstallButton />
+                <OfflineIndicator />
+              </div>
+              <div className="flex items-center gap-2">
+                {PHOTOREALISTIC_MONUMENTS.slice(0, 3).map((m) => (
+                  <Link
+                    key={m.id}
+                    to={`/locations/${m.slug}`}
+                    onClick={() => setMenuOpen(false)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#1D4ED8]"
                   >
-                    <span className="leading-none">{l.flag}</span>
-                    <span className="truncate">{l.nativeName}</span>
-                  </button>
+                    <img
+                      src={m.photo}
+                      alt={m.name}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-full object-cover"
+                    />
+                    <span>{lang === 'tr' ? m.nameTr : m.name}</span>
+                  </Link>
                 ))}
               </div>
             </div>
-          </div>
-        )}
-      </header>
+          </GlassDialogContent>
+        </GlassDialog>
 
-      <main className="flex-1 pb-24 md:pb-12">{children}</main>
+        {/* Main Content */}
+        <main className="flex-1 w-full">
+          <PageTransition routeKey={location.pathname}>{children}</PageTransition>
+        </main>
 
-      {/* Quiet Glass Footer */}
-      <footer className="hidden md:block px-6 pb-8">
-        <div className="max-w-7xl mx-auto glass-panel rounded-3xl px-8 py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-1">
-            <p className="font-display text-lg font-semibold text-white" translate="no" data-no-translate="true">
-              HeritageAR
-            </p>
-            <p className="text-xs text-slate-400 max-w-md">{t.footerDesc}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300">
-            <Link to="/categories" className="text-sky-300 hover:text-sky-200">{extra.navCategories}</Link>
-            <Link to="/provinces" className="hover:text-white">{extra.navProvinces}</Link>
-            <Link to="/eras" className="hover:text-white">{extra.navEras}</Link>
-            <Link to="/research" className="hover:text-white">{t.navResearch}</Link>
-            <Link to="/figures" className="hover:text-white">{t.navFigures}</Link>
-            <Link to="/civilizations" className="hover:text-white">{t.navCivilizations}</Link>
-            <Link to="/timeline" className="hover:text-white">{t.navTimeline}</Link>
-            <Link to="/solar-system" className="hover:text-white">{t.navSolar}</Link>
-            <Link to="/monitor" className="hover:text-white">{t.navNews}</Link>
-            <Link to="/assistant" className="hover:text-white">{t.navArchive}</Link>
-            <Link to="/quests" className="hover:text-white">{t.navQuests}</Link>
-            <Link to="/submit" className="hover:text-white">{t.contribute}</Link>
-            <Link to="/privacy" className="hover:text-white">{t.privacy}</Link>
-            <Link to={user ? '/profile' : '/auth'} className="hover:text-white">
-              {user ? user.displayName : t.signIn}
-            </Link>
-            {user && user.role !== 'USER' && (
-              <Link to="/admin" className="text-sky-300 hover:underline">
-                {t.adminConsole}
+        {/* Global Relevant Pages & 12-Step Exploration Trail on EVERY page */}
+        <DeepExplorationRail />
+
+        {/* Clean Frosted Glass Footer */}
+        <footer className="mt-10 border-t border-stone-900/10 dark:border-white/10 bg-[#FAF8F4]/65 dark:bg-[#0D0E13]/80 backdrop-blur-xl pb-24 md:pb-10">
+          <div className="max-w-[1440px] mx-auto px-5 sm:px-6 py-8 sm:py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+            <div>
+              <div translate="no" data-no-translate="true" className="font-display text-lg font-extrabold text-[#111318] dark:text-[#F5F3EF]">HeritageAR</div>
+              <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">
+                {lang === 'tr'
+                  ? 'Küresel tarih, mimari ve canlı kültür atlası.'
+                  : 'Global cultural atlas, architectural photography, and live historical discovery.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-stone-600 dark:text-stone-300">
+              <Link to="/structures" className="hover:text-[#111318] dark:hover:text-white">
+                {lang === 'tr' ? 'Anıtlar' : 'Structures'}
               </Link>
-            )}
+              <Link to="/topics" className="hover:text-[#111318] dark:hover:text-white">
+                {lang === 'tr' ? 'Konular' : 'Topics'}
+              </Link>
+              <Link to="/learn" className="hover:text-[#111318] dark:hover:text-white">
+                {pc.navLearn}
+              </Link>
+              <Link to="/games" className="hover:text-[#111318] dark:hover:text-white">
+                {pc.navGames}
+              </Link>
+              <Link to="/assistant" className="hover:text-[#111318] dark:hover:text-white">
+                {lang === 'tr' ? 'AI Rehberi' : 'AI Guide'}
+              </Link>
+              <Link to="/privacy" className="hover:text-[#111318] dark:hover:text-white">
+                {t.privacy}
+              </Link>
+              <a
+                href="/downloads/HeritageAR.apk"
+                download="HeritageAR.apk"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-stone-900/[0.06] dark:bg-white/10 text-[#9A6324] dark:text-[#E2B46A] hover:bg-stone-900/[0.12] transition-colors"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Android APK</span>
+              </a>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
 
-      {/* Mobile Glass Bottom Navigation — exactly 4 pages + Menu toggle */}
-      <nav
-        className="md:hidden fixed bottom-2 inset-x-3 z-40 h-15 glass-nav rounded-3xl grid grid-cols-5 px-1"
-        aria-label="Mobile navigation"
-      >
-        {floatingBarItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 my-1.5 rounded-2xl text-[10px] font-medium transition-colors ${
-                  isActive ? 'bg-white/15 text-white' : 'text-slate-400'
-                }`
-              }
-            >
-              <Icon className="w-4 h-4" />
-              <span className="truncate max-w-full px-0.5">{item.label}</span>
-            </NavLink>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setMenuOpen((v) => !v)}
-          className={`flex flex-col items-center justify-center gap-0.5 my-1.5 rounded-2xl text-[10px] font-medium transition-colors cursor-pointer ${
-            menuOpen ? 'bg-white/15 text-white' : 'text-slate-400'
-          }`}
+        {/* Mobile Thumb-Zone Bottom Navigation Bar (stays within 15% sticky height cap) */}
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 px-2 pb-safe pointer-events-none"
         >
-          {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-          <span className="truncate max-w-full px-0.5">{t.menu}</span>
-        </button>
-      </nav>
+          <div className="pointer-events-auto mb-2 glass-nav rounded-[24px] h-[58px] px-1.5 grid grid-cols-5 items-center">
+            {[
+              { to: '/', label: t.navAtlas, icon: Compass, end: true },
+              { to: '/structures', label: lang === 'tr' ? 'Anıtlar' : 'Structures', icon: Layers, end: false },
+              { to: '/map', label: t.navMap, icon: MapIcon, end: false },
+              { to: '/topics', label: lang === 'tr' ? 'Konular' : 'Topics', icon: Landmark, end: false },
+              { to: '/assistant', label: lang === 'tr' ? 'Rehber' : 'Guide', icon: Sparkles, end: false },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    `min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-2xl transition-colors ${
+                      isActive
+                        ? 'text-[#9A6324] dark:text-[#E2B46A] bg-stone-900/[0.06] dark:bg-white/10 font-bold'
+                        : 'text-stone-600 dark:text-stone-300 font-medium'
+                    }`
+                  }
+                >
+                  <Icon className="w-[18px] h-[18px] shrink-0" />
+                  <span className="text-[10px] leading-tight truncate max-w-[64px]">{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        </nav>
 
-      <OfflineIndicator />
-    </div>
+        <XpToast />
+        <AiChatDrawer />
+        <CommandSearchModal open={searchOpen} onOpenChange={setSearchOpen} />
+      </div>
+    </GlassTooltipProvider>
   );
 }

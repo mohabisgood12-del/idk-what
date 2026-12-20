@@ -317,15 +317,15 @@ export function MapExplorer({
   if (webglFailed) {
     return (
       <div className="glass-panel rounded-3xl p-6 space-y-4">
-        <div className="flex items-center justify-between text-xs text-slate-300">
+        <div className="flex items-center justify-between text-xs text-slate-600">
           <span className="inline-flex items-center gap-1.5">
-            <Globe className="w-4 h-4 text-sky-300" />
+            <Globe className="w-4 h-4 text-[#1D4ED8]" />
             WebGL harita başlatılamadı — listeyi doğrudan açabilirsiniz
           </span>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="text-sky-300 font-medium cursor-pointer"
+            className="text-[#1D4ED8] font-medium cursor-pointer"
           >
             Yeniden dene
           </button>
@@ -335,10 +335,10 @@ export function MapExplorer({
             <Link
               key={loc.id}
               to={`/locations/${loc.slug}`}
-              className="py-2 border-b border-white/12 hover:border-sky-400/60"
+              className="py-2 border-b border-slate-200/85 hover:border-sky-400/60"
             >
-              <p className="font-display text-base font-medium text-slate-100">{loc.localizedName}</p>
-              <p className="text-[11px] text-slate-400">{loc.city}, {loc.country}</p>
+              <p className="font-display text-base font-medium text-[#0B1020]">{loc.localizedName}</p>
+              <p className="text-[11px] text-slate-500">{loc.city}, {loc.country}</p>
             </Link>
           ))}
         </div>
@@ -355,22 +355,22 @@ export function MapExplorer({
               key={p.label}
               type="button"
               onClick={() => mapRef.current?.flyTo({ center: p.center, zoom: p.zoom, pitch: p.pitch })}
-              className="text-xs text-slate-300 hover:text-sky-300 underline-offset-4 hover:underline cursor-pointer"
+              className="text-xs text-slate-600 hover:text-[#1D4ED8] underline-offset-4 hover:underline cursor-pointer"
             >
               {p.label}
             </button>
           ))}
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-white/[0.06] border border-white/10 rounded-2xl">
-          <Layers className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-0.5" />
+        <div className="inline-flex items-center gap-1 p-1 bg-white/[0.06] border border-slate-200/85 rounded-2xl">
+          <Layers className="w-3.5 h-3.5 text-slate-500 ml-1.5 mr-0.5" />
           {(['dark', 'satellite', 'voyager', 'osm'] as MapLayerKey[]).map((k) => (
             <button
               key={k}
               type="button"
               onClick={() => setLayer(k)}
               className={`px-2.5 py-1 text-[11px] font-medium rounded-xl uppercase cursor-pointer transition-colors ${
-                layer === k ? 'bg-white text-[#0B1220]' : 'text-slate-300 hover:text-slate-100'
+                layer === k ? 'bg-white text-[#0B1220]' : 'text-slate-600 hover:text-[#0B1020]'
               }`}
             >
               {k}
@@ -379,39 +379,39 @@ export function MapExplorer({
         </div>
       </div>
 
-      <div className="relative rounded-3xl border border-white/15 overflow-hidden bg-[#0B1220]">
+      <div className="relative rounded-3xl border border-slate-200/85 overflow-hidden bg-white/85">
         <div ref={containerRef} className="w-full h-[560px]" />
 
         <div className="absolute top-3 left-3 flex flex-col gap-2">
           <button
             type="button"
             onClick={handleGeolocate}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-950/80 backdrop-blur-md border border-white/15 rounded-2xl text-xs font-medium text-slate-100 hover:border-sky-400/60 cursor-pointer shadow-xs"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl text-xs font-medium text-[#0B1020] hover:border-sky-400/60 cursor-pointer shadow-xs"
           >
-            <LocateFixed className="w-3.5 h-3.5 text-sky-300" />
+            <LocateFixed className="w-3.5 h-3.5 text-[#1D4ED8]" />
             Konumum
           </button>
           {geoStatus && (
-            <div className="px-3 py-1.5 bg-slate-950/80 backdrop-blur-md border border-white/15 rounded-2xl text-[11px] text-slate-200">
+            <div className="px-3 py-1.5 bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl text-[11px] text-slate-800">
               {geoStatus}
             </div>
           )}
         </div>
 
         {clickedCoord && (
-          <div className="absolute bottom-14 left-3 right-3 sm:right-auto bg-slate-950/88 backdrop-blur-md border border-sky-400/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-4 shadow-lg">
+          <div className="absolute bottom-14 left-3 right-3 sm:right-auto bg-white/85 backdrop-blur-md border border-sky-400/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-4 shadow-lg">
             <div className="text-xs">
-              <p className="font-mono text-sky-300 tabular-nums">
+              <p className="font-mono text-[#1D4ED8] tabular-nums">
                 {clickedCoord.lat.toFixed(4)}°, {clickedCoord.lng.toFixed(4)}°
               </p>
-              <p className="text-slate-300">Bu noktanın tarihini ve 3B maketini açın</p>
+              <p className="text-slate-600">Bu noktanın tarihini ve 3B maketini açın</p>
             </div>
             <button
               type="button"
               onClick={() =>
                 navigate(`/places/explore?lat=${clickedCoord.lat.toFixed(4)}&lng=${clickedCoord.lng.toFixed(4)}`)
               }
-              className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap"
+              className="glass-button-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               <Radar className="w-3.5 h-3.5" />
               3B Sayfasını Aç
@@ -419,7 +419,7 @@ export function MapExplorer({
           </div>
         )}
 
-        <div className="absolute bottom-3 left-3 bg-slate-950/80 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-1.5 text-[11px] text-slate-200 flex items-center gap-4">
+        <div className="absolute bottom-3 left-3 bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl px-3 py-1.5 text-[11px] text-slate-800 flex items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
             Anıtlar ({locations.length})
@@ -430,7 +430,7 @@ export function MapExplorer({
               Kameralar ({cameras.length})
             </span>
           )}
-          <span className="hidden sm:inline text-slate-400">Tıklayıp 3B bölge açın</span>
+          <span className="hidden sm:inline text-slate-500">Tıklayıp 3B bölge açın</span>
         </div>
       </div>
     </div>

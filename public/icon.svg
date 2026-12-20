@@ -1,13 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="HeritageAR">
-  <rect width="128" height="128" rx="26" fill="#0C0D10"/>
-  <circle cx="64" cy="64" r="46" fill="none" stroke="#D4A853" stroke-width="3.5"/>
-  <circle cx="64" cy="64" r="36" fill="none" stroke="#D4A853" stroke-opacity="0.45" stroke-width="1.5"/>
-  <line x1="64" y1="16" x2="64" y2="30" stroke="#D4A853" stroke-width="2.5"/>
-  <path d="M40 70 A24 24 0 0 1 88 70" fill="none" stroke="#D4A853" stroke-width="3.5"/>
-  <rect x="38" y="70" width="52" height="5" fill="#D4A853"/>
-  <rect x="43" y="75" width="4" height="12" fill="#D4A853"/>
-  <rect x="54" y="75" width="4" height="12" fill="#D4A853"/>
-  <rect x="70" y="75" width="4" height="12" fill="#D4A853"/>
-  <rect x="81" y="75" width="4" height="12" fill="#D4A853"/>
-  <rect x="34" y="87" width="60" height="5" rx="1" fill="#D4A853"/>
+  <defs>
+    <linearGradient id="bgGrad" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.34"/>
+      <stop offset="32%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#0B1220"/>
+    </linearGradient>
+    <radialGradient id="whiteGlow" cx="24%" cy="20%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="45%" stop-color="#7DD3FC" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0B1220" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="crestGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+
+  <circle cx="64" cy="64" r="62" fill="url(#bgGrad)" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2.5"/>
+  <circle cx="64" cy="64" r="60" fill="url(#whiteGlow)"/>
+
+  <!-- Meridian orbit rings -->
+  <ellipse cx="64" cy="64" rx="44" ry="20" transform="rotate(-24 64 64)" fill="none" stroke="#7DD3FC" stroke-opacity="0.55" stroke-width="2.4"/>
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.8"/>
+
+  <!-- Architectural Dome & Portal Crest -->
+  <path d="M40 72 A24 24 0 0 1 88 72" fill="none" stroke="url(#crestGrad)" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M51 72 A13 13 0 0 1 77 72" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="64" y1="32" x2="64" y2="48" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="64" cy="27" r="4" fill="#FFFFFF"/>
+
+  <!-- Base plinth & columns -->
+  <line x1="36" y1="73" x2="92" y2="73" stroke="url(#crestGrad)" stroke-width="4" stroke-linecap="round"/>
+  <line x1="46" y1="75" x2="46" y2="90" stroke="#E0F2FE" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="64" y1="75" x2="64" y2="90" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="82" y1="75" x2="82" y2="90" stroke="#E0F2FE" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="32" y1="91" x2="96" y2="91" stroke="url(#crestGrad)" stroke-width="4.5" stroke-linecap="round"/>
 </svg>

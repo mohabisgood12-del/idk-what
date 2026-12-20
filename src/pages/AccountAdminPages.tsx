@@ -88,17 +88,17 @@ export function AuthPage() {
     <div className="max-w-lg mx-auto px-4 sm:px-6 py-12 space-y-6">
       <div className="glass-panel rounded-[2rem] p-6 sm:p-8 space-y-6">
         <div className="space-y-2">
-          <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-sky-300">
+          <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#1D4ED8]">
             HeritageAR · {isTr ? 'Araştırmacı Hesabı' : 'Researcher Account'}
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020]">
             {mode === 'login' && (isTr ? 'Giriş Yap' : 'Sign in to HeritageAR')}
             {mode === 'register' && (isTr ? 'Yeni Hesap Oluştur' : 'Create a researcher account')}
             {mode === 'bootstrap' && (isTr ? 'İlk Yönetici Kurulumu' : 'Claim initial administrator')}
             {mode === 'forgot' && (isTr ? 'Şifre Kurtarma' : 'Password recovery')}
             {mode === 'reset' && (isTr ? 'Yeni Şifre Belirle' : 'Set a new password')}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
             {isTr
               ? 'Oturumlar sunucuda doğrulanır ve güvenlik için yalnızca açık sekme belleğinde tutulur.'
               : 'Sessions are verified server-side and held only in memory for this browser tab.'}
@@ -106,19 +106,19 @@ export function AuthPage() {
         </div>
 
       {!adminClaimed && mode !== 'bootstrap' && (
-        <div className="border border-sky-400/40 bg-sky-500/10 rounded-2xl p-4 text-xs text-slate-100 flex items-center justify-between gap-4">
+        <div className="border border-sky-400/40 bg-sky-500/10 rounded-2xl p-4 text-xs text-[#0B1020] flex items-center justify-between gap-4">
           <span>{isTr ? 'Henüz yönetici hesabı kurulmadı. Tek seferlik ilk kurulumu tamamlayabilirsiniz.' : 'No administrator account is configured yet. Claim the one-time Super Admin setup.'}</span>
           <button
             type="button"
             onClick={() => setMode('bootstrap')}
-            className="font-semibold text-sky-300 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
           >
             {isTr ? 'Kurulum' : 'Setup admin'}
           </button>
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-1 p-1 bg-white/5 border border-white/12 rounded-2xl">
+      <div className="grid grid-cols-3 gap-1 p-1 bg-slate-900/[0.05] border border-slate-200/85 rounded-2xl">
         {(
           [
             ['login', isTr ? 'Giriş Yap' : 'Sign in'],
@@ -137,7 +137,7 @@ export function AuthPage() {
             className={`px-3 py-2 text-xs font-semibold rounded-xl cursor-pointer transition-colors ${
               mode === k || (k === 'forgot' && mode === 'reset')
                 ? 'bg-white text-[#0B1220] shadow-sm'
-                : 'text-slate-300 hover:text-white'
+                : 'text-slate-600 hover:text-[#0B1020]'
             }`}
           >
             {label}
@@ -148,7 +148,7 @@ export function AuthPage() {
       <form onSubmit={handleSubmit} className="space-y-4">
         {(mode === 'register' || mode === 'bootstrap') && (
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
               {isTr ? 'Görünen ad' : 'Display name'}
             </label>
             <input
@@ -156,14 +156,14 @@ export function AuthPage() {
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder={isTr ? 'örn. Leyla Demir' : 'e.g. Leyla Demir'}
-              className="w-full h-11 px-3.5 text-sm rounded-2xl glass-input placeholder:text-slate-400"
+              className="w-full h-11 px-3.5 text-sm rounded-2xl glass-input placeholder:text-slate-500"
             />
           </div>
         )}
 
         {mode !== 'reset' && (
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
               {isTr ? 'E-posta adresi' : 'Email address'}
             </label>
             <input
@@ -172,14 +172,14 @@ export function AuthPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="ornek@eposta.com"
-              className="w-full h-11 px-3.5 text-sm rounded-2xl glass-input placeholder:text-slate-400"
+              className="w-full h-11 px-3.5 text-sm rounded-2xl glass-input placeholder:text-slate-500"
             />
           </div>
         )}
 
         {mode === 'reset' && (
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
               {isTr ? 'Sıfırlama kodu' : 'Reset token'}
             </label>
             <input
@@ -187,14 +187,14 @@ export function AuthPage() {
               required
               value={resetToken}
               onChange={(e) => setResetToken(e.target.value)}
-              className="w-full h-11 px-3.5 text-sm font-mono rounded-2xl glass-input placeholder:text-slate-400"
+              className="w-full h-11 px-3.5 text-sm font-mono rounded-2xl glass-input placeholder:text-slate-500"
             />
           </div>
         )}
 
         {mode !== 'forgot' && (
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
               {isTr ? 'Şifre' : 'Password'} {mode !== 'login' ? (isTr ? '(en az 10 karakter)' : '(min 10 characters)') : ''}
             </label>
             <input
@@ -203,18 +203,18 @@ export function AuthPage() {
               minLength={mode === 'login' ? 1 : 10}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full h-11 px-3.5 text-sm rounded-2xl glass-input placeholder:text-slate-400"
+              className="w-full h-11 px-3.5 text-sm rounded-2xl glass-input placeholder:text-slate-500"
             />
           </div>
         )}
 
-        {error && <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-400/25 rounded-2xl px-3.5 py-2.5">{error}</p>}
-        {message && <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-400/25 rounded-2xl px-3.5 py-2.5">{message}</p>}
+        {error && <p className="text-xs text-rose-700 bg-rose-500/10 border border-rose-400/25 rounded-2xl px-3.5 py-2.5">{error}</p>}
+        {message && <p className="text-xs text-emerald-700 bg-emerald-500/10 border border-emerald-400/25 rounded-2xl px-3.5 py-2.5">{message}</p>}
 
         <button
           type="submit"
           disabled={busy}
-          className="w-full h-11 text-sm font-semibold glass-btn-primary rounded-2xl disabled:opacity-50 cursor-pointer"
+          className="w-full h-11 text-sm font-semibold glass-button-primary rounded-2xl disabled:opacity-50 cursor-pointer"
         >
           {busy
             ? (isTr ? 'İşleniyor…' : 'Working…')
@@ -233,19 +233,19 @@ export function AuthPage() {
 
       {devMails.length > 0 && (
         <div className="glass-card rounded-3xl p-4 space-y-2 text-xs">
-          <p className="font-semibold text-slate-100">
+          <p className="font-semibold text-[#0B1020]">
             {isTr ? 'Yerel önizleme sıfırlama kutusu (yalnızca geliştirme ortamı)' : 'Local preview capture inbox (non-production only)'}
           </p>
           {devMails.map((m) => (
-            <div key={m.id} className="pt-2 border-t border-white/12 flex items-center justify-between gap-2">
-              <span className="font-mono truncate text-slate-300">{m.resetToken}</span>
+            <div key={m.id} className="pt-2 border-t border-slate-200/85 flex items-center justify-between gap-2">
+              <span className="font-mono truncate text-slate-600">{m.resetToken}</span>
               <button
                 type="button"
                 onClick={() => {
                   setResetToken(m.resetToken);
                   setMode('reset');
                 }}
-                className="text-sky-300 font-semibold hover:underline shrink-0 cursor-pointer"
+                className="text-[#1D4ED8] font-semibold hover:underline shrink-0 cursor-pointer"
               >
                 {isTr ? 'Kodu kullan' : 'Use token'}
               </button>
@@ -321,16 +321,16 @@ export function ProfilePage() {
 
   return (
     <div className="max-w-6xl mx-auto px-6 py-10 space-y-10">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/12 pb-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/85 pb-6">
         <div>
-          <p className="text-xs font-mono text-slate-400">{formatStatusLabel(user.role)} · {user.email}</p>
-          <h1 className="font-display text-4xl font-semibold text-slate-100 mt-1">{user.displayName}</h1>
+          <p className="text-xs font-mono text-slate-500">{formatStatusLabel(user.role)} · {user.email}</p>
+          <h1 className="font-display text-4xl font-semibold text-[#0B1020] mt-1">{user.displayName}</h1>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {isAdmin && (
             <Link
               to="/admin"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-white/15 text-[#FFFFFF] rounded-xl hover:bg-sky-500/80"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-900/[0.05] text-[#FFFFFF] rounded-xl hover:bg-sky-500/80"
             >
               <Shield className="w-3.5 h-3.5" /> Admin Console
             </Link>
@@ -338,7 +338,7 @@ export function ProfilePage() {
           <button
             type="button"
             onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold glass-btn-secondary rounded-2xl cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold glass-button rounded-2xl cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Verilerimi indir' : 'Export my data'}
           </button>
@@ -348,75 +348,75 @@ export function ProfilePage() {
               await logout();
               navigate('/');
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold glass-btn-secondary rounded-2xl cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold glass-button rounded-2xl cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" /> {lang === 'tr' ? 'Çıkış Yap' : 'Sign out'}
           </button>
         </div>
       </div>
 
-      {feedback && <p className="text-xs text-sky-300">{feedback}</p>}
+      {feedback && <p className="text-xs text-[#1D4ED8]">{feedback}</p>}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        <section className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-6 space-y-4">
-          <h2 className="font-display text-2xl font-semibold text-slate-100">Saved Dossiers ({bookmarks.length})</h2>
+        <section className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-6 space-y-4">
+          <h2 className="font-display text-2xl font-semibold text-[#0B1020]">Saved Dossiers ({bookmarks.length})</h2>
           {bookmarks.length === 0 ? (
-            <p className="text-sm text-slate-300">No monuments bookmarked yet.</p>
+            <p className="text-sm text-slate-600">No monuments bookmarked yet.</p>
           ) : (
-            <div className="divide-y divide-white/10">
+            <div className="divide-y divide-slate-200/80">
               {bookmarks.map((b) => (
                 <Link
                   key={b.id}
                   to={`/locations/${b.location.slug}`}
-                  className="py-2.5 flex justify-between items-baseline text-sm hover:text-sky-300"
+                  className="py-2.5 flex justify-between items-baseline text-sm hover:text-[#1D4ED8]"
                 >
                   <span className="font-medium">{b.location.localizedName}</span>
-                  <span className="text-xs text-slate-400">{b.location.city}</span>
+                  <span className="text-xs text-slate-500">{b.location.city}</span>
                 </Link>
               ))}
             </div>
           )}
         </section>
 
-        <section className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-6 space-y-4">
+        <section className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-2xl font-semibold text-slate-100">Notifications</h2>
+            <h2 className="font-display text-2xl font-semibold text-[#0B1020]">Notifications</h2>
             {notifications.some((n) => !n.readAt) && (
               <button
                 type="button"
                 onClick={handleReadAll}
-                className="text-xs font-semibold text-sky-300 hover:underline cursor-pointer"
+                className="text-xs font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
               >
                 Mark all read
               </button>
             )}
           </div>
           {notifications.length === 0 ? (
-            <p className="text-sm text-slate-300">No notifications yet.</p>
+            <p className="text-sm text-slate-600">No notifications yet.</p>
           ) : (
-            <div className="divide-y divide-white/10 max-h-60 overflow-y-auto">
+            <div className="divide-y divide-slate-200/80 max-h-60 overflow-y-auto">
               {notifications.map((n) => (
                 <div key={n.id} className="py-2.5 space-y-0.5">
-                  <p className={`text-sm ${n.readAt ? 'text-slate-300' : 'font-semibold text-slate-100'}`}>
+                  <p className={`text-sm ${n.readAt ? 'text-slate-600' : 'font-semibold text-[#0B1020]'}`}>
                     {n.title}
                   </p>
-                  <p className="text-xs text-slate-400">{n.body}</p>
+                  <p className="text-xs text-slate-500">{n.body}</p>
                 </div>
               ))}
             </div>
           )}
         </section>
 
-        <section className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-6 space-y-4">
-          <h2 className="font-display text-2xl font-semibold text-slate-100">Achievements</h2>
-          <div className="divide-y divide-white/10">
+        <section className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-6 space-y-4">
+          <h2 className="font-display text-2xl font-semibold text-[#0B1020]">Achievements</h2>
+          <div className="divide-y divide-slate-200/80">
             {achievements.map((a) => (
               <div key={a.id} className="py-2.5 flex justify-between gap-4">
                 <div>
-                  <p className={`text-sm font-medium ${a.earned ? 'text-slate-100' : 'text-slate-400'}`}>{a.title}</p>
-                  <p className="text-xs text-slate-400">{a.criteria}</p>
+                  <p className={`text-sm font-medium ${a.earned ? 'text-[#0B1020]' : 'text-slate-500'}`}>{a.title}</p>
+                  <p className="text-xs text-slate-500">{a.criteria}</p>
                 </div>
-                <span className="text-xs font-semibold shrink-0 text-slate-300">
+                <span className="text-xs font-semibold shrink-0 text-slate-600">
                   {a.earned ? 'Earned' : 'Locked'}
                 </span>
               </div>
@@ -424,22 +424,22 @@ export function ProfilePage() {
           </div>
         </section>
 
-        <section className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-6 space-y-4">
+        <section className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-2xl font-semibold text-slate-100">My Submissions ({submissions.length})</h2>
-            <Link to="/submit" className="text-xs font-semibold text-sky-300 hover:underline">New entry</Link>
+            <h2 className="font-display text-2xl font-semibold text-[#0B1020]">My Submissions ({submissions.length})</h2>
+            <Link to="/submit" className="text-xs font-semibold text-[#1D4ED8] hover:underline">New entry</Link>
           </div>
           {submissions.length === 0 ? (
-            <p className="text-sm text-slate-300">No community submissions yet.</p>
+            <p className="text-sm text-slate-600">No community submissions yet.</p>
           ) : (
-            <div className="divide-y divide-white/10">
+            <div className="divide-y divide-slate-200/80">
               {submissions.map((s) => (
                 <div key={s.id} className="py-2.5 space-y-0.5">
                   <div className="flex justify-between gap-3">
-                    <p className="text-sm font-medium text-slate-100">{s.title}</p>
-                    <span className="text-xs text-slate-300">{formatStatusLabel(s.status)}</span>
+                    <p className="text-sm font-medium text-[#0B1020]">{s.title}</p>
+                    <span className="text-xs text-slate-600">{formatStatusLabel(s.status)}</span>
                   </div>
-                  {s.reviewNotes && <p className="text-xs text-slate-400">{s.reviewNotes}</p>}
+                  {s.reviewNotes && <p className="text-xs text-slate-500">{s.reviewNotes}</p>}
                 </div>
               ))}
             </div>
@@ -449,7 +449,7 @@ export function ProfilePage() {
 
       <section className="bg-white/[0.06] backdrop-blur-xl border border-[#991B1B]/30 rounded-xl p-6 space-y-3 max-w-xl">
         <h2 className="font-display text-2xl font-semibold text-red-200">Delete Account</h2>
-        <p className="text-xs text-slate-300 leading-relaxed">
+        <p className="text-xs text-slate-600 leading-relaxed">
           Account deletion is permanent, hard-deletes your personal records, and records an anonymized audit log entry.
         </p>
         <form onSubmit={handleDeleteAccount} className="flex gap-2">
@@ -459,11 +459,11 @@ export function ProfilePage() {
             placeholder="Confirm current password"
             value={delPassword}
             onChange={(e) => setDelPassword(e.target.value)}
-            className="flex-1 h-10 px-3 text-sm border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400"
+            className="flex-1 h-10 px-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500"
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 h-10 bg-[#991B1B] text-white text-xs font-semibold rounded-xl hover:bg-[#7F1D1D] cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 h-10 bg-[#991B1B] text-[#0B1020] text-xs font-semibold rounded-xl hover:bg-[#7F1D1D] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Trash2 className="w-3.5 h-3.5" /> Delete
           </button>
@@ -495,12 +495,12 @@ export function SubmitPage() {
   if (!user) {
     return (
       <div className="max-w-xl mx-auto px-6 py-16 text-center space-y-4">
-        <h1 className="font-display text-4xl font-semibold text-slate-100">Contribute a sourced note</h1>
-        <p className="text-sm text-slate-300">Please sign in before submitting historical corrections or source references.</p>
+        <h1 className="font-display text-4xl font-semibold text-[#0B1020]">Contribute a sourced note</h1>
+        <p className="text-sm text-slate-600">Please sign in before submitting historical corrections or source references.</p>
         <button
           type="button"
           onClick={() => navigate('/auth')}
-          className="px-5 py-2.5 bg-white/15 text-[#FFFFFF] text-sm font-semibold rounded-xl cursor-pointer"
+          className="px-5 py-2.5 bg-slate-900/[0.05] text-[#FFFFFF] text-sm font-semibold rounded-xl cursor-pointer"
         >
           Sign in
         </button>
@@ -535,21 +535,21 @@ export function SubmitPage() {
 
   return (
     <div className="max-w-2xl mx-auto px-6 py-10 space-y-6">
-      <div className="border-b border-white/12 pb-4 space-y-1">
-        <h1 className="font-display text-4xl font-semibold text-slate-100">Submit Historical Contribution</h1>
-        <p className="text-sm text-slate-300">
+      <div className="border-b border-slate-200/85 pb-4 space-y-1">
+        <h1 className="font-display text-4xl font-semibold text-[#0B1020]">Submit Historical Contribution</h1>
+        <p className="text-sm text-slate-600">
           Submissions are never published automatically. Approved entries may be promoted to draft claims or timeline events by editors.
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-6 space-y-4">
+      <form onSubmit={handleSubmit} className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-6 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Related monument</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Related monument</label>
             <select
               value={locationId}
               onChange={(e) => setLocationId(e.target.value)}
-              className="w-full h-10 px-3 text-sm border border-white/15 rounded-xl bg-white/[0.06] backdrop-blur-xl text-slate-100 placeholder:text-slate-400"
+              className="w-full h-10 px-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.06] backdrop-blur-xl text-[#0B1020] placeholder:text-slate-500"
             >
               <option value="">General / unlinked</option>
               {locations.map((l) => (
@@ -558,11 +558,11 @@ export function SubmitPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Submission type</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Submission type</label>
             <select
               value={type}
               onChange={(e) => setType(e.target.value)}
-              className="w-full h-10 px-3 text-sm border border-white/15 rounded-xl bg-white/[0.06] backdrop-blur-xl text-slate-100 placeholder:text-slate-400"
+              className="w-full h-10 px-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.06] backdrop-blur-xl text-[#0B1020] placeholder:text-slate-500"
             >
               {SUBMISSION_TYPES.map((t) => (
                 <option key={t} value={t}>{formatStatusLabel(t)}</option>
@@ -572,52 +572,52 @@ export function SubmitPage() {
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-300 mb-1">Title</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Title</label>
           <input
             type="text"
             required
             minLength={3}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            className="w-full h-10 px-3 text-sm border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400"
+            className="w-full h-10 px-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500"
           />
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-300 mb-1">Description</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Description</label>
           <textarea
             required
             minLength={10}
             rows={4}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            className="w-full p-3 text-sm border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400"
+            className="w-full p-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500"
           />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Source title / publisher</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Source title / publisher</label>
             <input
               type="text"
               value={sourceName}
               onChange={(e) => setSourceName(e.target.value)}
-              className="w-full h-10 px-3 text-sm border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400"
+              className="w-full h-10 px-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Source URL (optional)</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Source URL (optional)</label>
             <input
               type="url"
               value={sourceUrl}
               onChange={(e) => setSourceUrl(e.target.value)}
               placeholder="https://..."
-              className="w-full h-10 px-3 text-sm border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400"
+              className="w-full h-10 px-3 text-sm border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500"
             />
           </div>
         </div>
 
-        <label className="flex items-start gap-2.5 text-xs text-slate-200">
+        <label className="flex items-start gap-2.5 text-xs text-slate-800">
           <input
             type="checkbox"
             required
@@ -628,12 +628,12 @@ export function SubmitPage() {
           I confirm that I hold the rights to share this text and that any referenced external sources are cited accurately.
         </label>
 
-        {error && <p className="text-xs text-rose-300">{error}</p>}
-        {status && <p className="text-xs text-emerald-300">{status}</p>}
+        {error && <p className="text-xs text-rose-700">{error}</p>}
+        {status && <p className="text-xs text-emerald-700">{status}</p>}
 
         <button
           type="submit"
-          className="px-5 py-2.5 bg-white/15 text-[#FFFFFF] text-sm font-semibold rounded-xl hover:bg-sky-500/80 cursor-pointer"
+          className="px-5 py-2.5 bg-slate-900/[0.05] text-[#FFFFFF] text-sm font-semibold rounded-xl hover:bg-sky-500/80 cursor-pointer"
         >
           Submit for review
         </button>
@@ -646,8 +646,8 @@ export function SubmitPage() {
 export function PrivacyPage() {
   return (
     <div className="max-w-3xl mx-auto px-6 py-12 space-y-6">
-      <h1 className="font-display text-4xl font-semibold text-slate-100">Privacy &amp; Data Handling</h1>
-      <div className="space-y-4 text-sm text-slate-200 leading-relaxed">
+      <h1 className="font-display text-4xl font-semibold text-[#0B1020]">Privacy &amp; Data Handling</h1>
+      <div className="space-y-4 text-sm text-slate-800 leading-relaxed">
         <p>
           HeritageAR stores only the minimum data needed for authentication, reading lists, route progress, quiz scores, and moderated contributions. No advertising identifiers, analytics trackers, or third-party session replays are integrated.
         </p>
@@ -734,9 +734,9 @@ export function AdminPage() {
   if (!isAllowed) {
     return (
       <div className="max-w-xl mx-auto px-6 py-20 text-center space-y-4">
-        <h1 className="font-display text-4xl font-semibold text-slate-100">Restricted Admin Area</h1>
-        <p className="text-sm text-slate-300">Sign in with an editorial, moderation, camera-management, or administrator account.</p>
-        <Link to="/auth" className="inline-block px-5 py-2.5 bg-white/15 text-[#FFFFFF] text-sm font-semibold rounded-xl">
+        <h1 className="font-display text-4xl font-semibold text-[#0B1020]">Restricted Admin Area</h1>
+        <p className="text-sm text-slate-600">Sign in with an editorial, moderation, camera-management, or administrator account.</p>
+        <Link to="/auth" className="inline-block px-5 py-2.5 bg-slate-900/[0.05] text-[#FFFFFF] text-sm font-semibold rounded-xl">
           Go to sign in
         </Link>
       </div>
@@ -755,22 +755,22 @@ export function AdminPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-10 space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/12 pb-4">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/85 pb-4">
         <div>
-          <p className="text-xs font-mono text-slate-400">{user.email} · {user.role}</p>
-          <h1 className="font-display text-4xl font-semibold text-slate-100">Governance &amp; Editorial Console</h1>
+          <p className="text-xs font-mono text-slate-500">{user.email} · {user.role}</p>
+          <h1 className="font-display text-4xl font-semibold text-[#0B1020]">Governance &amp; Editorial Console</h1>
         </div>
-        {notice && <p className="text-xs font-medium text-sky-300">{notice}</p>}
+        {notice && <p className="text-xs font-medium text-[#1D4ED8]">{notice}</p>}
       </div>
 
-      <div className="flex flex-wrap gap-1 p-1 bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl w-fit">
+      <div className="flex flex-wrap gap-1 p-1 bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl w-fit">
         {(['overview', 'cameras', 'locations', 'ar', 'submissions', 'audits', 'users'] as const).map((k) => (
           <button
             key={k}
             type="button"
             onClick={() => setTab(k)}
             className={`px-3.5 py-1.5 text-xs font-semibold rounded-xl capitalize cursor-pointer ${
-              tab === k ? 'bg-white/15 text-[#FFFFFF] shadow-sm' : 'text-slate-300 hover:text-slate-100'
+              tab === k ? 'bg-slate-900/[0.05] text-[#FFFFFF] shadow-sm' : 'text-slate-600 hover:text-[#0B1020]'
             }`}
           >
             {k === 'ar' ? '3D / AR' : k}
@@ -781,9 +781,9 @@ export function AdminPage() {
       {tab === 'overview' && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           {Object.entries(stats).map(([key, value]) => (
-            <div key={key} className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-4">
-              <p className="text-xs text-slate-400">{formatStatusLabel(key)}</p>
-              <p className="font-mono text-2xl font-medium text-slate-100 tabular-nums mt-1">{value}</p>
+            <div key={key} className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-4">
+              <p className="text-xs text-slate-500">{formatStatusLabel(key)}</p>
+              <p className="font-mono text-2xl font-medium text-[#0B1020] tabular-nums mt-1">{value}</p>
             </div>
           ))}
         </div>
@@ -816,22 +816,22 @@ export function AdminPage() {
                 setCamUrl('');
               });
             }}
-            className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-5 grid grid-cols-1 md:grid-cols-6 gap-3"
+            className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-5 grid grid-cols-1 md:grid-cols-6 gap-3"
           >
-            <input required placeholder="Camera name" value={camName} onChange={(e) => setCamName(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl md:col-span-2 bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <input required placeholder="Publisher" value={camPublisher} onChange={(e) => setCamPublisher(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <input required type="url" placeholder="https://official-page" value={camUrl} onChange={(e) => setCamUrl(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <select value={camCat} onChange={(e) => setCamCat(e.target.value)} className="h-9 px-2 text-xs border border-white/15 rounded-xl bg-white/[0.06] backdrop-blur-xl text-slate-100 placeholder:text-slate-400">
+            <input required placeholder="Camera name" value={camName} onChange={(e) => setCamName(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl md:col-span-2 bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <input required placeholder="Publisher" value={camPublisher} onChange={(e) => setCamPublisher(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <input required type="url" placeholder="https://official-page" value={camUrl} onChange={(e) => setCamUrl(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <select value={camCat} onChange={(e) => setCamCat(e.target.value)} className="h-9 px-2 text-xs border border-slate-200/85 rounded-xl bg-white/[0.06] backdrop-blur-xl text-[#0B1020] placeholder:text-slate-500">
               {CAMERA_CATEGORIES.map((c) => <option key={c} value={c}>{formatStatusLabel(c)}</option>)}
             </select>
-            <button type="submit" className="h-9 px-3 bg-white/15 text-[#FFFFFF] text-xs font-semibold rounded-xl cursor-pointer">
+            <button type="submit" className="h-9 px-3 bg-slate-900/[0.05] text-[#FFFFFF] text-xs font-semibold rounded-xl cursor-pointer">
               Add Pending
             </button>
           </form>
 
-          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl overflow-x-auto">
+          <div className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/12 bg-white/5 text-slate-300">
+              <thead className="border-b border-slate-200/85 bg-slate-900/[0.05] text-slate-600">
                 <tr>
                   <th className="py-3 px-4 font-semibold">Camera</th>
                   <th className="py-3 px-4 font-semibold">Auth State</th>
@@ -839,12 +839,12 @@ export function AdminPage() {
                   <th className="py-3 px-4 font-semibold">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/10">
+              <tbody className="divide-y divide-slate-200/80">
                 {cameras.map((c) => (
                   <tr key={c.id}>
                     <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-100">{c.name}</p>
-                      <a href={c.viewerPageUrl} target="_blank" rel="noreferrer noopener" className="text-sky-300 inline-flex items-center gap-1 hover:underline">
+                      <p className="font-semibold text-[#0B1020]">{c.name}</p>
+                      <a href={c.viewerPageUrl} target="_blank" rel="noreferrer noopener" className="text-[#1D4ED8] inline-flex items-center gap-1 hover:underline">
                         {c.publisher} <ExternalLink className="w-3 h-3" />
                       </a>
                     </td>
@@ -854,7 +854,7 @@ export function AdminPage() {
                       <button
                         type="button"
                         onClick={() => runAction(() => api.adminCheckCamera(c.id), `Checked reachability for ${c.name}`)}
-                        className="px-2.5 py-1 border border-white/15 rounded-xl hover:bg-white/10 cursor-pointer text-slate-100"
+                        className="px-2.5 py-1 border border-slate-200/85 rounded-xl hover:bg-slate-900/[0.05] cursor-pointer text-[#0B1020]"
                       >
                         Check
                       </button>
@@ -867,7 +867,7 @@ export function AdminPage() {
                               `Authorized ${c.name}`,
                             )
                           }
-                          className="px-2.5 py-1 bg-[#14532D] text-white rounded-xl cursor-pointer"
+                          className="px-2.5 py-1 bg-[#14532D] text-[#0B1020] rounded-xl cursor-pointer"
                         >
                           Authorize
                         </button>
@@ -913,27 +913,27 @@ export function AdminPage() {
                 setLocDesc('');
               });
             }}
-            className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-5 grid grid-cols-1 md:grid-cols-6 gap-3"
+            className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-5 grid grid-cols-1 md:grid-cols-6 gap-3"
           >
-            <input required placeholder="slug-name" value={locSlug} onChange={(e) => setLocSlug(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <input required placeholder="Official name" value={locName} onChange={(e) => setLocName(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <input required placeholder="City" value={locCity} onChange={(e) => setLocCity(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <select value={locCat} onChange={(e) => setLocCat(e.target.value)} className="h-9 px-2 text-xs border border-white/15 rounded-xl bg-white/[0.06] backdrop-blur-xl text-slate-100 placeholder:text-slate-400">
+            <input required placeholder="slug-name" value={locSlug} onChange={(e) => setLocSlug(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <input required placeholder="Official name" value={locName} onChange={(e) => setLocName(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <input required placeholder="City" value={locCity} onChange={(e) => setLocCity(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <select value={locCat} onChange={(e) => setLocCat(e.target.value)} className="h-9 px-2 text-xs border border-slate-200/85 rounded-xl bg-white/[0.06] backdrop-blur-xl text-[#0B1020] placeholder:text-slate-500">
               {LOCATION_CATEGORIES.map((c) => <option key={c} value={c}>{formatStatusLabel(c)}</option>)}
             </select>
-            <input required minLength={10} placeholder="Short historical description" value={locDesc} onChange={(e) => setLocDesc(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <button type="submit" className="h-9 px-3 bg-white/15 text-[#FFFFFF] text-xs font-semibold rounded-xl cursor-pointer">
+            <input required minLength={10} placeholder="Short historical description" value={locDesc} onChange={(e) => setLocDesc(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <button type="submit" className="h-9 px-3 bg-slate-900/[0.05] text-[#FFFFFF] text-xs font-semibold rounded-xl cursor-pointer">
               Add Site
             </button>
           </form>
 
-          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl divide-y divide-white/10">
+          <div className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl divide-y divide-slate-200/80">
             {locations.map((l) => (
               <div key={l.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
                 <div>
-                  <span className="font-mono text-slate-400 mr-2">{l.accessionCode}</span>
-                  <span className="font-semibold text-slate-100">{l.officialName}</span>
-                  <span className="text-slate-400 ml-2">{l.city} · {l.quarantine ? 'QUARANTINED' : 'PUBLIC'}</span>
+                  <span className="font-mono text-slate-500 mr-2">{l.accessionCode}</span>
+                  <span className="font-semibold text-[#0B1020]">{l.officialName}</span>
+                  <span className="text-slate-500 ml-2">{l.city} · {l.quarantine ? 'QUARANTINED' : 'PUBLIC'}</span>
                 </div>
                 <button
                   type="button"
@@ -943,7 +943,7 @@ export function AdminPage() {
                       l.quarantine ? `Restored ${l.officialName}` : `Quarantined ${l.officialName}`,
                     )
                   }
-                  className="px-3 py-1 border border-white/15 rounded-xl hover:bg-white/10 cursor-pointer text-slate-100"
+                  className="px-3 py-1 border border-slate-200/85 rounded-xl hover:bg-slate-900/[0.05] cursor-pointer text-[#0B1020]"
                 >
                   {l.quarantine ? 'Restore' : 'Quarantine'}
                 </button>
@@ -979,27 +979,27 @@ export function AdminPage() {
                 setArCreator('');
               });
             }}
-            className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl p-5 grid grid-cols-1 md:grid-cols-5 gap-3"
+            className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl p-5 grid grid-cols-1 md:grid-cols-5 gap-3"
           >
-            <input required placeholder="Study title" value={arTitle} onChange={(e) => setArTitle(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <input required placeholder="Creator / lab" value={arCreator} onChange={(e) => setArCreator(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <input required placeholder="Period label" value={arPeriod} onChange={(e) => setArPeriod(e.target.value)} className="h-9 px-3 text-xs border border-white/15 rounded-xl bg-white/[0.05] text-slate-100 placeholder:text-slate-400" />
-            <select value={arLocId} onChange={(e) => setArLocId(e.target.value)} className="h-9 px-2 text-xs border border-white/15 rounded-xl bg-white/[0.06] backdrop-blur-xl text-slate-100 placeholder:text-slate-400">
+            <input required placeholder="Study title" value={arTitle} onChange={(e) => setArTitle(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <input required placeholder="Creator / lab" value={arCreator} onChange={(e) => setArCreator(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <input required placeholder="Period label" value={arPeriod} onChange={(e) => setArPeriod(e.target.value)} className="h-9 px-3 text-xs border border-slate-200/85 rounded-xl bg-white/[0.05] text-[#0B1020] placeholder:text-slate-500" />
+            <select value={arLocId} onChange={(e) => setArLocId(e.target.value)} className="h-9 px-2 text-xs border border-slate-200/85 rounded-xl bg-white/[0.06] backdrop-blur-xl text-[#0B1020] placeholder:text-slate-500">
               {locations.map((l) => <option key={l.id} value={l.id}>{l.officialName}</option>)}
             </select>
-            <button type="submit" className="h-9 px-3 bg-white/15 text-[#FFFFFF] text-xs font-semibold rounded-xl cursor-pointer">
+            <button type="submit" className="h-9 px-3 bg-slate-900/[0.05] text-[#FFFFFF] text-xs font-semibold rounded-xl cursor-pointer">
               Register Study
             </button>
           </form>
 
-          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl divide-y divide-white/10">
+          <div className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl divide-y divide-slate-200/80">
             {experiences.map((exp) => (
               <div key={exp.id} className="p-4 flex justify-between text-xs">
                 <div>
-                  <p className="font-semibold text-slate-100">{exp.title}</p>
-                  <p className="text-slate-400">{exp.model.creator} · {exp.model.license} · {exp.periodLabel}</p>
+                  <p className="font-semibold text-[#0B1020]">{exp.title}</p>
+                  <p className="text-slate-500">{exp.model.creator} · {exp.model.license} · {exp.periodLabel}</p>
                 </div>
-                <span className="font-mono text-slate-300">{exp.model.format} · {models.find((m) => m.id === exp.model.id)?.verificationStatus}</span>
+                <span className="font-mono text-slate-600">{exp.model.format} · {models.find((m) => m.id === exp.model.id)?.verificationStatus}</span>
               </div>
             ))}
           </div>
@@ -1007,16 +1007,16 @@ export function AdminPage() {
       )}
 
       {tab === 'submissions' && (
-        <div className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl divide-y divide-white/10">
+        <div className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl divide-y divide-slate-200/80">
           {submissions.length === 0 ? (
-            <p className="p-6 text-sm text-slate-300">No community submissions in the queue.</p>
+            <p className="p-6 text-sm text-slate-600">No community submissions in the queue.</p>
           ) : (
             submissions.map((s) => (
               <div key={s.id} className="p-5 flex flex-wrap justify-between gap-4 text-xs">
                 <div className="space-y-1 max-w-2xl">
-                  <p className="font-semibold text-sm text-slate-100">{s.title}</p>
-                  <p className="text-slate-200">{s.description}</p>
-                  <p className="text-slate-400">
+                  <p className="font-semibold text-sm text-[#0B1020]">{s.title}</p>
+                  <p className="text-slate-800">{s.description}</p>
+                  <p className="text-slate-500">
                     By {s.userEmail} · {s.status} {s.promotedTo ? `· Promoted → ${s.promotedTo}` : ''}
                   </p>
                 </div>
@@ -1026,7 +1026,7 @@ export function AdminPage() {
                       <button
                         type="button"
                         onClick={() => runAction(() => api.adminModerateSubmission(s.id, 'APPROVED', 'Verified source.'), 'Approved submission')}
-                        className="px-3 py-1.5 bg-[#14532D] text-white rounded-xl cursor-pointer"
+                        className="px-3 py-1.5 bg-[#14532D] text-[#0B1020] rounded-xl cursor-pointer"
                       >
                         Approve
                       </button>
@@ -1043,7 +1043,7 @@ export function AdminPage() {
                     <button
                       type="button"
                       onClick={() => runAction(() => api.adminPromoteSubmission(s.id, 'claim'), 'Promoted to draft claim on location dossier')}
-                      className="px-3 py-1.5 bg-white/15 text-[#FFFFFF] rounded-xl cursor-pointer"
+                      className="px-3 py-1.5 bg-slate-900/[0.05] text-[#FFFFFF] rounded-xl cursor-pointer"
                     >
                       Promote to claim
                     </button>
@@ -1062,14 +1062,14 @@ export function AdminPage() {
             placeholder="Filter by action (e.g. camera, auth, location)…"
             value={auditFilter}
             onChange={(e) => setAuditFilter(e.target.value)}
-            className="w-full max-w-sm h-9 px-3 text-xs bg-white/[0.06] backdrop-blur-xl border border-white/15 rounded-xl text-slate-100 placeholder:text-slate-400"
+            className="w-full max-w-sm h-9 px-3 text-xs bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl text-[#0B1020] placeholder:text-slate-500"
           />
-          <div className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl divide-y divide-white/10">
+          <div className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl divide-y divide-slate-200/80">
             {audits.map((a) => (
               <div key={a.id} className="px-4 py-2.5 flex flex-wrap justify-between gap-2 text-xs font-mono">
-                <span className="text-slate-100">{a.action}</span>
-                <span className="text-slate-300">{a.entityType}:{a.entityId}</span>
-                <span className="text-slate-400">{a.actorEmail ?? 'anonymized'} · {new Date(a.createdAt).toLocaleTimeString()}</span>
+                <span className="text-[#0B1020]">{a.action}</span>
+                <span className="text-slate-600">{a.entityType}:{a.entityId}</span>
+                <span className="text-slate-500">{a.actorEmail ?? 'anonymized'} · {new Date(a.createdAt).toLocaleTimeString()}</span>
               </div>
             ))}
           </div>
@@ -1077,12 +1077,12 @@ export function AdminPage() {
       )}
 
       {tab === 'users' && (
-        <div className="bg-white/[0.06] backdrop-blur-xl border border-white/12 rounded-xl divide-y divide-white/10">
+        <div className="bg-white/[0.06] backdrop-blur-xl border border-slate-200/85 rounded-xl divide-y divide-slate-200/80">
           {users.map((u) => (
             <div key={u.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
               <div>
-                <p className="font-semibold text-slate-100">{u.displayName}</p>
-                <p className="text-slate-400">{u.email}</p>
+                <p className="font-semibold text-[#0B1020]">{u.displayName}</p>
+                <p className="text-slate-500">{u.email}</p>
               </div>
               <select
                 value={u.role}
@@ -1090,7 +1090,7 @@ export function AdminPage() {
                 onChange={(e) =>
                   runAction(() => api.adminSetUserRole(u.id, e.target.value as Role), `Updated ${u.email} role`)
                 }
-                className="h-8 px-2 border border-white/15 rounded-xl bg-white/[0.06] backdrop-blur-xl text-slate-100 placeholder:text-slate-400"
+                className="h-8 px-2 border border-slate-200/85 rounded-xl bg-white/[0.06] backdrop-blur-xl text-[#0B1020] placeholder:text-slate-500"
               >
                 {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
               </select>

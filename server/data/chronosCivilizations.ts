@@ -16,6 +16,7 @@ export interface ChronosCivilizationDTO {
   capital: string;
   summary: string;
   wikiTitle: string;
+  thumbnailUrl?: string | null;
 }
 
 type CivTuple = [string, ChronosRegion, number, number, string, string, string?];

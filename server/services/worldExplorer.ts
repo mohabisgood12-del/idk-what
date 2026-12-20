@@ -408,8 +408,12 @@ async function fetchWikiGeosearch(lat: number, lng: number, lang: Language): Pro
     }),
   );
 
+  const seenThumbs = new Set<string>();
   return top.map((item, idx) => {
     const sum = summaries[idx];
+    const rawThumb = sum?.originalimage?.source ?? sum?.thumbnail?.source ?? null;
+    const cleanThumb = rawThumb && !seenThumbs.has(rawThumb) ? rawThumb : null;
+    if (cleanThumb) seenThumbs.add(cleanThumb);
     return {
       pageId: item.pageid,
       title: sum?.title ?? item.title,
@@ -420,7 +424,7 @@ async function fetchWikiGeosearch(lat: number, lng: number, lang: Language): Pro
         sum?.content_urls?.desktop?.page ??
         `https://${usedLang}.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, '_'))}`,
       summary: sum?.extract ?? null,
-      thumbnailUrl: sum?.originalimage?.source ?? sum?.thumbnail?.source ?? null,
+      thumbnailUrl: cleanThumb,
     };
   });
 }
@@ -535,6 +539,11 @@ export async function resolvePlaceByCoords(lat: number, lng: number, lang: Langu
     ? await fetchWikiLongArticle(wikiMain.title, usedLang)
     : { extendedHistory: null, sections: [], facts: null };
 
+  const mainThumb = wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? null;
+  const dedupedNearby = nearby.map((n) =>
+    n.thumbnailUrl && mainThumb && n.thumbnailUrl === mainThumb ? { ...n, thumbnailUrl: null } : n,
+  );
+
   const out: WorldPlaceDossier = {
     query: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
     displayName: nom?.display_name ?? [suburb, district, city, country].filter(Boolean).join(', ') ?? placeName,
@@ -551,10 +560,10 @@ export async function resolvePlaceByCoords(lat: number, lng: number, lang: Langu
     extendedHistory: article.extendedHistory,
     sections: article.sections,
     facts: article.facts,
-    thumbnailUrl: wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? nearby[0]?.thumbnailUrl ?? null,
+    thumbnailUrl: mainThumb,
     wikipediaUrl: wikiMain?.content_urls?.desktop?.page ?? nearby[0]?.url ?? null,
     weather,
-    nearbySites: nearby,
+    nearbySites: dedupedNearby,
     mythology,
     sources: [
       { name: 'OpenStreetMap Nominatim', url: `https://www.openstreetmap.org/#map=14/${lat.toFixed(4)}/${lng.toFixed(4)}` },
@@ -603,6 +612,10 @@ export async function resolvePlaceByQuery(rawQuery: string, lang: Language = 'en
       const article = wikiMain?.title
         ? await fetchWikiLongArticle(wikiMain.title, usedLang)
         : { extendedHistory: null, sections: [], facts: null };
+      const mainThumb = wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? null;
+      const dedupedNearby = nearby.map((n) =>
+        n.thumbnailUrl && mainThumb && n.thumbnailUrl === mainThumb ? { ...n, thumbnailUrl: null } : n,
+      );
       const out: WorldPlaceDossier = {
         query: q,
         displayName: h.display_name,
@@ -619,10 +632,10 @@ export async function resolvePlaceByQuery(rawQuery: string, lang: Language = 'en
         extendedHistory: article.extendedHistory,
         sections: article.sections,
         facts: article.facts,
-        thumbnailUrl: wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? nearby[0]?.thumbnailUrl ?? null,
+        thumbnailUrl: mainThumb,
         wikipediaUrl: wikiMain?.content_urls?.desktop?.page ?? nearby[0]?.url ?? null,
         weather,
-        nearbySites: nearby,
+        nearbySites: dedupedNearby,
         mythology,
         sources: [
           { name: 'OpenStreetMap Nominatim', url: `https://www.openstreetmap.org/#map=13/${lat.toFixed(4)}/${lng.toFixed(4)}` },

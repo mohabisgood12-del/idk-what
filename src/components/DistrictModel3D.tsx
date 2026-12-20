@@ -559,13 +559,13 @@ export function DistrictModel3D({
 
   if (webglFailed) {
     return (
-      <div className="glass-panel rounded-[2rem] h-[420px] sm:h-[520px] border border-white/15 flex flex-col items-center justify-center p-8 text-center space-y-4 bg-[radial-gradient(circle_at_center,_rgba(56,189,248,0.16),_rgba(11,18,32,0.95)_70%)]">
+      <div className="glass-panel rounded-[2rem] h-[420px] sm:h-[520px] border border-slate-200/85 flex flex-col items-center justify-center p-8 text-center space-y-4 bg-[radial-gradient(circle_at_center,_rgba(56,189,248,0.16),_rgba(11,18,32,0.95)_70%)]">
         <div className="w-16 h-16 rounded-3xl bg-sky-400/15 border border-sky-300/30 flex items-center justify-center">
-          <Box className="w-8 h-8 text-sky-300" />
+          <Box className="w-8 h-8 text-[#1D4ED8]" />
         </div>
         <div className="space-y-1.5 max-w-md">
-          <h3 className="font-display text-xl font-semibold text-white">{placeName}</h3>
-          <p className="text-sm text-slate-300 leading-relaxed">
+          <h3 className="font-display text-xl font-semibold text-[#0B1020]">{placeName}</h3>
+          <p className="text-sm text-slate-600 leading-relaxed">
             {isTr
               ? 'Bu tarayıcıda WebGL 3B motoru başlatılamadı veya grafik belleği doldu. 3B Harita sekmesini deneyebilir ya da yeniden yükleyebilirsiniz.'
               : 'WebGL 3D rendering could not be initialized on this browser. Try switching to the 3D Map tab or reloading.'}
@@ -574,7 +574,7 @@ export function DistrictModel3D({
         <button
           type="button"
           onClick={() => window.location.reload()}
-          className="glass-btn-primary px-5 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer"
+          className="glass-button-primary px-5 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer"
         >
           {isTr ? 'Sayfayı Yenile' : 'Reload Page'}
         </button>
@@ -585,7 +585,7 @@ export function DistrictModel3D({
   return (
     <div
       ref={wrapperRef}
-      className="relative glass-panel rounded-[2rem] overflow-hidden h-[420px] sm:h-[520px] border border-white/15"
+      className="relative glass-panel rounded-[2rem] overflow-hidden h-[420px] sm:h-[520px] border border-slate-200/85"
     >
       <div ref={canvasHostRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
@@ -593,8 +593,8 @@ export function DistrictModel3D({
       <div className="absolute top-4 left-4 glass-nav rounded-2xl px-3.5 py-2 flex items-center gap-2.5 max-w-[62%]">
         <span className="w-2 h-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8] shrink-0" />
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-white truncate">{placeName}</p>
-          <p className="font-mono text-[10px] text-slate-300 tabular-nums">
+          <p className="text-xs font-semibold text-[#0B1020] truncate">{placeName}</p>
+          <p className="font-mono text-[10px] text-slate-600 tabular-nums">
             {geomStatus === 'loading'
               ? (isTr ? 'Gerçek OSM 3B binalar yükleniyor…' : 'Loading real OSM 3D geometry…')
               : geomStatus === 'osm'
@@ -623,7 +623,7 @@ export function DistrictModel3D({
               title={item.title}
               onClick={() => setLighting(item.id)}
               className={`p-1.5 rounded-xl cursor-pointer transition-colors ${
-                lighting === item.id ? 'bg-white text-[#0B1220]' : 'text-slate-200 hover:bg-white/10'
+                lighting === item.id ? 'bg-white text-[#0B1220]' : 'text-slate-800 hover:bg-slate-900/[0.05]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -638,7 +638,7 @@ export function DistrictModel3D({
           type="button"
           onClick={() => setAutoRotate((v) => !v)}
           className={`glass-nav inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-medium cursor-pointer transition-colors ${
-            autoRotate ? 'bg-sky-400/25 text-sky-100 border-sky-300/40' : 'text-white hover:bg-white/15'
+            autoRotate ? 'bg-sky-400/25 text-blue-800 border-sky-300/40' : 'text-white hover:bg-slate-900/[0.05]'
           }`}
         >
           {autoRotate ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -649,7 +649,7 @@ export function DistrictModel3D({
           type="button"
           onClick={handleReset}
           title={isTr ? 'Kamerayı sıfırla' : 'Reset camera'}
-          className="glass-nav p-2 rounded-2xl text-white hover:bg-white/15 cursor-pointer"
+          className="glass-nav p-2 rounded-2xl text-[#0B1020] hover:bg-slate-900/[0.05] cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
@@ -658,24 +658,24 @@ export function DistrictModel3D({
           type="button"
           onClick={handleFullscreen}
           title={isTr ? 'Tam ekran' : 'Fullscreen'}
-          className="glass-nav p-2 rounded-2xl text-white hover:bg-white/15 cursor-pointer"
+          className="glass-nav p-2.5 rounded-full text-[#0B1020] hover:bg-slate-900/[0.05] cursor-pointer"
         >
           {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
         </button>
       </div>
 
       {/* Bottom-right: Subtle Legend */}
-      <div className="hidden sm:flex items-center gap-3 absolute bottom-4 right-4 glass-nav rounded-2xl px-3 py-1.5 text-[10px] text-slate-300">
+      <div className="hidden sm:flex items-center gap-3 absolute bottom-4 right-4 glass-nav rounded-full px-3.5 py-1.5 text-[10px] text-slate-600">
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-sm bg-slate-300" />
+          <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
           {isTr ? 'Yapı' : 'Building'}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-sm bg-amber-300" />
+          <span className="w-2.5 h-2.5 rounded-full bg-amber-300" />
           {isTr ? 'Önemli Eser' : 'Landmark'}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-sm bg-emerald-700" />
+          <span className="w-2.5 h-2.5 rounded-full bg-emerald-700" />
           {isTr ? 'Park' : 'Park'}
         </span>
       </div>

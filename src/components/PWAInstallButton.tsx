@@ -104,14 +104,14 @@ export function PWAInstallButton({
   const btnClasses =
     className ||
     (variant === 'menu'
-      ? `inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+      ? `inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
           !apkUrl && isInstalled
-            ? 'bg-emerald-500/18 text-emerald-200 border border-emerald-400/30 cursor-default'
-            : 'glass-btn-primary'
+            ? 'bg-emerald-500/18 text-emerald-800 dark:text-emerald-300 border border-emerald-400/30 cursor-default'
+            : 'bg-[#111318] dark:bg-[#F5F3EF] text-[#FAF8F4] dark:text-[#111318] shadow-md'
         }`
       : compact
-        ? 'glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-2xl cursor-pointer whitespace-nowrap shrink-0'
-        : 'glass-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-2xl cursor-pointer whitespace-nowrap shrink-0');
+        ? 'inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-full bg-[#111318] dark:bg-[#F5F3EF] text-[#FAF8F4] dark:text-[#111318] cursor-pointer whitespace-nowrap shrink-0'
+        : 'inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold rounded-full bg-[#111318] dark:bg-[#F5F3EF] text-[#FAF8F4] dark:text-[#111318] shadow-md cursor-pointer whitespace-nowrap shrink-0');
 
   return (
     <>
@@ -131,26 +131,26 @@ export function PWAInstallButton({
 
       {guideOpen && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 backdrop-blur-md p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pwa-install-title"
           onClick={() => setGuideOpen(false)}
         >
           <div
-            className="glass-nav rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl"
+            className="glass-nav rounded-[28px] max-w-md w-full p-6 space-y-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-sky-500/18 border border-sky-400/30 flex items-center justify-center shrink-0">
-                  <Smartphone className="w-5 h-5 text-sky-300" />
+                <div className="w-10 h-10 rounded-full bg-[#9A6324]/15 dark:bg-[#E2B46A]/18 border border-[#9A6324]/25 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-5 h-5 text-[#9A6324] dark:text-[#E2B46A]" />
                 </div>
                 <div className="min-w-0">
-                  <h2 id="pwa-install-title" className="font-display text-base font-semibold text-white">
+                  <h2 id="pwa-install-title" className="font-display text-base font-semibold text-[#111318] dark:text-[#F5F3EF]">
                     {extra.installModalTitle}
                   </h2>
-                  <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                  <p className="text-xs text-stone-600 dark:text-stone-300 mt-0.5 leading-relaxed">
                     {extra.installModalDesc}
                   </p>
                 </div>
@@ -158,7 +158,7 @@ export function PWAInstallButton({
               <button
                 type="button"
                 onClick={() => setGuideOpen(false)}
-                className="p-1.5 rounded-xl bg-white/8 hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-full bg-stone-900/[0.06] dark:bg-white/10 hover:bg-stone-900/[0.12] text-stone-600 dark:text-stone-200 inline-flex items-center justify-center cursor-pointer shrink-0"
                 aria-label="Close"
               >
                 <X className="w-4 h-4" />
@@ -167,16 +167,16 @@ export function PWAInstallButton({
 
             <div className="space-y-4">
               {!apkUrl && (
-                <div className="p-3.5 rounded-2xl bg-amber-500/12 border border-amber-400/25 text-xs text-amber-100 leading-relaxed">
+                <div className="p-3.5 rounded-2xl bg-amber-500/12 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
                   {isTr
                     ? 'Bu projede henüz imzalı bir .apk dosyası ekli değil. Gerçek APK dosyasını public/downloads/HeritageAR.apk konumuna eklediğinizde veya APK_DOWNLOAD_URL tanımladığınızda bu buton otomatik olarak APK indirir.'
                     : 'No signed .apk file is attached yet. Once you place HeritageAR.apk in public/downloads/ or set APK_DOWNLOAD_URL, this button automatically downloads the APK directly.'}
                 </div>
               )}
 
-              <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-2">
-                <p className="text-xs font-semibold text-sky-200">{extra.installAndroidHeading}</p>
-                <ol className="space-y-1.5 text-xs text-slate-200 list-decimal list-inside leading-relaxed">
+              <div className="p-4 rounded-2xl bg-stone-900/[0.05] dark:bg-white/[0.06] border border-stone-900/10 dark:border-white/12 space-y-2">
+                <p className="text-xs font-semibold text-[#9A6324] dark:text-[#E2B46A]">{extra.installAndroidHeading}</p>
+                <ol className="space-y-1.5 text-xs text-stone-800 dark:text-stone-200 list-decimal list-inside leading-relaxed">
                   {extra.installAndroidSteps.map((step, i) => (
                     <li key={i}>{step}</li>
                   ))}
@@ -184,9 +184,9 @@ export function PWAInstallButton({
               </div>
 
               {(isIOS || !isAndroid) && (
-                <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-2">
-                  <p className="text-xs font-semibold text-slate-200">{extra.installIosHeading}</p>
-                  <ol className="space-y-1.5 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
+                <div className="p-4 rounded-2xl bg-stone-900/[0.05] dark:bg-white/[0.06] border border-stone-900/10 dark:border-white/12 space-y-2">
+                  <p className="text-xs font-semibold text-stone-800 dark:text-stone-200">{extra.installIosHeading}</p>
+                  <ol className="space-y-1.5 text-xs text-stone-600 dark:text-stone-300 list-decimal list-inside leading-relaxed">
                     {extra.installIosSteps.map((step, i) => (
                       <li key={i}>{step}</li>
                     ))}
@@ -194,22 +194,22 @@ export function PWAInstallButton({
                 </div>
               )}
 
-              <p className="text-[11px] text-slate-400">{extra.installDesktopHint}</p>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400">{extra.installDesktopHint}</p>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => void handleCopyLink()}
-                className="glass-btn-secondary inline-flex items-center gap-1.5 px-4 py-2 rounded-2xl text-xs font-medium cursor-pointer"
+                className="glass-button inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-full text-xs font-medium cursor-pointer"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? extra.copied : extra.copyLink}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setGuideOpen(false)}
-                className="glass-btn-primary px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-5 py-2 rounded-full bg-[#111318] dark:bg-[#F5F3EF] text-[#FAF8F4] dark:text-[#111318] text-xs font-semibold cursor-pointer"
               >
                 OK
               </button>
@@ -226,8 +226,8 @@ export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
   if (isOnline) return null;
   return (
-    <div className="fixed bottom-20 md:bottom-5 start-4 z-50 flex items-center gap-2 glass-nav text-slate-100 px-3.5 py-2 text-xs font-medium rounded-2xl">
-      <WifiOff className="w-3.5 h-3.5 text-sky-400" />
+    <div className="fixed bottom-20 md:bottom-5 start-4 z-50 flex items-center gap-2 glass-nav text-[#111318] dark:text-[#F5F3EF] px-3.5 py-2 text-xs font-medium rounded-full">
+      <WifiOff className="w-3.5 h-3.5 text-[#9A6324] dark:text-[#E2B46A]" />
       {EXTRA_COPY[lang].offlineMode}
     </div>
   );

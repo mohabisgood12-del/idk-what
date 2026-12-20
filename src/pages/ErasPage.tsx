@@ -11,6 +11,7 @@ import { useApp } from '../context/AuthContext.tsx';
 import { UI_COPY, formatNumber, formatRegionLabel, formatYear } from '../lib/i18n.ts';
 import { EXTRA_COPY } from '../lib/extraCopy.ts';
 import { SearchLoadingScreen } from '../components/SearchLoadingScreen.tsx';
+import { EntityImage, dedupeMediaUrls } from '../lib/domainArt.ts';
 
 type EnrichedEpoch = ChronosEpochDTO & {
   figuresCount: number;
@@ -38,7 +39,7 @@ export function ErasPage() {
       .atlasEpochs()
       .then((res) => {
         if (!alive) return;
-        setEpochs(res.epochs);
+        setEpochs(dedupeMediaUrls(res.epochs));
         if (res.epochs.length > 0 && !selectedId) {
           setSelectedId(res.epochs[0].id);
         }
@@ -61,8 +62,8 @@ export function ErasPage() {
     ])
       .then(([figRes, civRes]) => {
         if (!alive) return;
-        setFigures(figRes.items);
-        setCivs(civRes.items);
+        setFigures(dedupeMediaUrls(figRes.items));
+        setCivs(dedupeMediaUrls(civRes.items));
       })
       .catch(() => {
         if (alive) {
@@ -83,14 +84,14 @@ export function ErasPage() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 space-y-8 pb-8">
       <header className="glass-panel rounded-[2rem] p-6 sm:p-9 space-y-3">
-        <p className="font-mono text-xs uppercase tracking-[0.16em] text-sky-300 inline-flex items-center gap-1.5">
+        <p className="font-mono text-xs uppercase tracking-[0.16em] text-[#1D4ED8] inline-flex items-center gap-1.5">
           <Hourglass className="w-3.5 h-3.5" />
           {extra.navEras}
         </p>
-        <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white tracking-tight">
+        <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020] tracking-tight">
           {extra.erasTitle}
         </h1>
-        <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">{extra.erasDeck}</p>
+        <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">{extra.erasDeck}</p>
       </header>
 
       {loading && <SearchLoadingScreen compact />}
@@ -104,35 +105,46 @@ export function ErasPage() {
                 key={ep.id}
                 type="button"
                 onClick={() => setSelectedId(ep.id)}
-                className={`text-start rounded-3xl p-5 space-y-3 transition-all cursor-pointer border ${
+                className={`group text-start rounded-3xl overflow-hidden transition-all cursor-pointer border ${
                   active
-                    ? 'glass-panel border-sky-300/45 bg-white/10'
-                    : 'glass-card border-white/10 hover:border-white/25'
+                    ? 'glass-panel border-sky-300/45 bg-slate-900/[0.05]'
+                    : 'glass-card border-slate-200/85 hover:border-slate-200/85'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] text-sky-300 tabular-nums">
-                    {formatYear(ep.startYear, lang)} – {formatYear(ep.endYear, lang)}
-                  </span>
+                <div className="aspect-[16/8] w-full overflow-hidden bg-white/75 border-b border-slate-200/85">
+                  <EntityImage
+                    src={ep.thumbnailUrl}
+                    kind="era"
+                    alt={isTr ? ep.labelTr : ep.labelEn}
+                    seed={`epoch-${ep.id}`}
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                  />
                 </div>
-                <h2 className="font-display text-xl font-semibold text-white">
-                  {isTr ? ep.labelTr : ep.labelEn}
-                </h2>
-                <p className="text-xs text-slate-300/90 leading-relaxed line-clamp-2">
-                  {isTr ? ep.summaryTr : ep.summaryEn}
-                </p>
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10 font-mono text-[11px] tabular-nums">
-                  <div>
-                    <p className="text-white font-semibold">{formatNumber(ep.figuresCount, lang)}</p>
-                    <p className="text-slate-400 truncate">{extra.figuresLabel}</p>
+                <div className="p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-[#1D4ED8] tabular-nums">
+                      {formatYear(ep.startYear, lang)} – {formatYear(ep.endYear, lang)}
+                    </span>
                   </div>
-                  <div>
-                    <p className="text-white font-semibold">{formatNumber(ep.civilizationsCount, lang)}</p>
-                    <p className="text-slate-400 truncate">{extra.civilizationsLabel}</p>
-                  </div>
-                  <div>
-                    <p className="text-white font-semibold">{formatNumber(ep.monumentsCount, lang)}</p>
-                    <p className="text-slate-400 truncate">{extra.monumentsLabel}</p>
+                  <h2 className="font-display text-xl font-semibold text-[#0B1020]">
+                    {isTr ? ep.labelTr : ep.labelEn}
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                    {isTr ? ep.summaryTr : ep.summaryEn}
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/85 font-mono text-[11px] tabular-nums">
+                    <div>
+                      <p className="text-[#0B1020] font-semibold">{formatNumber(ep.figuresCount, lang)}</p>
+                      <p className="text-slate-500 truncate">{extra.figuresLabel}</p>
+                    </div>
+                    <div>
+                      <p className="text-[#0B1020] font-semibold">{formatNumber(ep.civilizationsCount, lang)}</p>
+                      <p className="text-slate-500 truncate">{extra.civilizationsLabel}</p>
+                    </div>
+                    <div>
+                      <p className="text-[#0B1020] font-semibold">{formatNumber(ep.monumentsCount, lang)}</p>
+                      <p className="text-slate-500 truncate">{extra.monumentsLabel}</p>
+                    </div>
                   </div>
                 </div>
               </button>
@@ -143,18 +155,18 @@ export function ErasPage() {
 
       {activeEpoch && (
         <section className="glass-panel rounded-[2rem] p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/85 pb-4">
             <div>
-              <h2 className="font-display text-2xl font-semibold text-white">
+              <h2 className="font-display text-2xl font-semibold text-[#0B1020]">
                 {isTr ? activeEpoch.labelTr : activeEpoch.labelEn}
               </h2>
-              <p className="text-xs text-slate-300 mt-1">
+              <p className="text-xs text-slate-600 mt-1">
                 {isTr ? activeEpoch.summaryTr : activeEpoch.summaryEn}
               </p>
             </div>
             <Link
               to={`/timeline`}
-              className="glass-btn-primary inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-semibold whitespace-nowrap shrink-0"
+              className="glass-button-primary inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Clock className="w-3.5 h-3.5" />
               {extra.openInTimeline}
@@ -167,11 +179,11 @@ export function ErasPage() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-display text-lg font-semibold text-white inline-flex items-center gap-2">
-                    <Users className="w-4 h-4 text-amber-300" />
+                  <h3 className="font-display text-lg font-semibold text-[#0B1020] inline-flex items-center gap-2">
+                    <Users className="w-4 h-4 text-amber-700" />
                     {extra.figuresLabel}
                   </h3>
-                  <Link to="/figures" className="text-xs text-sky-300 hover:text-white inline-flex items-center gap-1">
+                  <Link to="/figures" className="text-xs text-[#1D4ED8] hover:text-[#0B1020] inline-flex items-center gap-1">
                     {t.all} <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
                 </div>
@@ -180,15 +192,24 @@ export function ErasPage() {
                     <Link
                       key={fig.id}
                       to={`/research?q=${encodeURIComponent(fig.name)}`}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/8 transition-colors"
+                      className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-900/[0.05] hover:bg-slate-900/[0.05] border border-slate-200/85 transition-colors"
                     >
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-white truncate">{fig.name}</p>
-                        <p className="text-xs text-slate-400 truncate">
-                          {fig.role} · {formatRegionLabel(fig.region, lang)}
-                        </p>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <EntityImage
+                          src={fig.thumbnailUrl}
+                          kind="figure"
+                          alt={fig.name}
+                          seed={`era-fig-${fig.id}`}
+                          className="w-11 h-11 rounded-full object-cover shrink-0 border border-slate-200/85"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#0B1020] truncate">{fig.name}</p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {fig.role} · {formatRegionLabel(fig.region, lang)}
+                          </p>
+                        </div>
                       </div>
-                      <span className="font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+                      <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
                         {formatYear(fig.birthYear, lang)}
                       </span>
                     </Link>
@@ -198,11 +219,11 @@ export function ErasPage() {
 
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="font-display text-lg font-semibold text-white inline-flex items-center gap-2">
-                    <Landmark className="w-4 h-4 text-emerald-300" />
+                  <h3 className="font-display text-lg font-semibold text-[#0B1020] inline-flex items-center gap-2">
+                    <Landmark className="w-4 h-4 text-emerald-700" />
                     {extra.civilizationsLabel}
                   </h3>
-                  <Link to="/civilizations" className="text-xs text-sky-300 hover:text-white inline-flex items-center gap-1">
+                  <Link to="/civilizations" className="text-xs text-[#1D4ED8] hover:text-[#0B1020] inline-flex items-center gap-1">
                     {t.all} <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
                 </div>
@@ -211,16 +232,25 @@ export function ErasPage() {
                     <Link
                       key={civ.id}
                       to={`/research?q=${encodeURIComponent(civ.name)}`}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/8 transition-colors"
+                      className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-900/[0.05] hover:bg-slate-900/[0.05] border border-slate-200/85 transition-colors"
                     >
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-white truncate">{civ.name}</p>
-                        <p className="text-xs text-slate-400 truncate">
-                          {civ.capital ? `${civ.capital} · ` : ''}
-                          {formatRegionLabel(civ.region, lang)}
-                        </p>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <EntityImage
+                          src={civ.thumbnailUrl}
+                          kind="civilization"
+                          alt={civ.name}
+                          seed={`era-civ-${civ.id}`}
+                          className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200/85"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#0B1020] truncate">{civ.name}</p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {civ.capital ? `${civ.capital} · ` : ''}
+                            {formatRegionLabel(civ.region, lang)}
+                          </p>
+                        </div>
                       </div>
-                      <span className="font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+                      <span className="font-mono text-[11px] text-slate-600 tabular-nums shrink-0">
                         {formatYear(civ.startYear, lang)}
                       </span>
                     </Link>

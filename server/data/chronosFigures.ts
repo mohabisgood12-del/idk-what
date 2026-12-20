@@ -27,6 +27,7 @@ export interface ChronosFigureDTO {
   summary: string;
   wikiTitle: string;
   isLiving?: boolean;
+  thumbnailUrl?: string | null;
 }
 
 type FigTuple = [string, ChronosFigureRole, string, ChronosRegion, number, number, string, string?];

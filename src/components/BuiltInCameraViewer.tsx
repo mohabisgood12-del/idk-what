@@ -234,16 +234,16 @@ export function BuiltInCameraViewer({
 
   return (
     <section
-      className={`rounded-[2rem] border border-white/12 bg-white/[0.06] backdrop-blur-xl overflow-hidden ${
+      className={`rounded-[2rem] border border-slate-200/85 bg-white/[0.06] backdrop-blur-xl overflow-hidden ${
         expanded ? 'fixed inset-3 z-50 flex flex-col shadow-2xl' : ''
       }`}
       aria-label="Built-in camera viewer"
     >
       {/* Header strip */}
-      <div className="px-5 py-3.5 border-b border-white/12 bg-white/[0.06] backdrop-blur-xl flex flex-wrap items-center justify-between gap-3">
+      <div className="px-5 py-3.5 border-b border-slate-200/85 bg-white/[0.06] backdrop-blur-xl flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="text-sky-300 font-medium">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="text-[#1D4ED8] font-medium">
               {mode === 'device' && deviceActive
                 ? 'Live AR Camera'
                 : mode === 'embed' && safeEmbedUrl
@@ -255,14 +255,14 @@ export function BuiltInCameraViewer({
             {weather && (
               <>
                 <span>·</span>
-                <span className="text-slate-100 font-mono tabular-nums inline-flex items-center gap-1">
-                  <Thermometer className="w-3 h-3 text-sky-300" />
+                <span className="text-[#0B1020] font-mono tabular-nums inline-flex items-center gap-1">
+                  <Thermometer className="w-3 h-3 text-[#1D4ED8]" />
                   {weather.temperatureC}°C · {weather.conditionLabel}
                 </span>
               </>
             )}
           </div>
-          <h2 className="font-display text-2xl font-medium text-slate-100 truncate mt-0.5">
+          <h2 className="font-display text-2xl font-medium text-[#0B1020] truncate mt-0.5">
             {displayTitle}
           </h2>
         </div>
@@ -273,7 +273,7 @@ export function BuiltInCameraViewer({
               type="button"
               onClick={() => setMode('reference')}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl cursor-pointer ${
-                mode === 'reference' ? 'bg-white/[0.08] text-slate-100 shadow-xs' : 'text-slate-300 hover:text-slate-100'
+                mode === 'reference' ? 'bg-white/[0.08] text-[#0B1020] shadow-xs' : 'text-slate-600 hover:text-[#0B1020]'
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5" />
@@ -283,7 +283,7 @@ export function BuiltInCameraViewer({
               type="button"
               onClick={() => setMode('device')}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl cursor-pointer ${
-                mode === 'device' ? 'bg-white/[0.08] text-slate-100 shadow-xs' : 'text-slate-300 hover:text-slate-100'
+                mode === 'device' ? 'bg-white/[0.08] text-[#0B1020] shadow-xs' : 'text-slate-600 hover:text-[#0B1020]'
               }`}
             >
               <Camera className="w-3.5 h-3.5" />
@@ -295,7 +295,7 @@ export function BuiltInCameraViewer({
                 onClick={() => setMode('embed')}
                 disabled={!safeEmbedUrl}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-xl cursor-pointer disabled:opacity-40 ${
-                  mode === 'embed' ? 'bg-white/[0.08] text-slate-100 shadow-xs' : 'text-slate-300 hover:text-slate-100'
+                  mode === 'embed' ? 'bg-white/[0.08] text-[#0B1020] shadow-xs' : 'text-slate-600 hover:text-[#0B1020]'
                 }`}
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -306,7 +306,7 @@ export function BuiltInCameraViewer({
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="p-2 border border-white/12 bg-white/[0.08] rounded-xl text-slate-100 hover:border-sky-400/60 cursor-pointer"
+            className="p-2 border border-slate-200/85 bg-white/[0.08] rounded-xl text-[#0B1020] hover:border-sky-400/60 cursor-pointer"
           >
             {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -318,7 +318,7 @@ export function BuiltInCameraViewer({
         <div
           className={`${
             cameras.length > 1 && !compact ? 'lg:col-span-9' : ''
-          } relative bg-[#0A0B0E] ${expanded ? 'min-h-[360px] h-full' : 'aspect-[16/9] min-h-[340px] max-h-[540px] w-full'}`}
+          } relative bg-white/85 ${expanded ? 'min-h-[360px] h-full' : 'aspect-[16/9] min-h-[340px] max-h-[540px] w-full'}`}
         >
           {/* MODE: Live Telemetry + High-Res Photo (Always works cleanly with zero broken iframe screens!) */}
           {mode === 'reference' && (
@@ -332,8 +332,8 @@ export function BuiltInCameraViewer({
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center bg-[radial-gradient(circle_at_center,_#1E222E_0%,_#0A0B0E_100%)] text-center p-8 space-y-2">
-                  <Compass className="w-12 h-12 text-white/70" />
-                  <p className="font-display text-3xl text-white">{displayTitle}</p>
+                  <Compass className="w-12 h-12 text-[#0B1020]/70" />
+                  <p className="font-display text-3xl text-[#0B1020]">{displayTitle}</p>
                   <p className="font-mono text-xs text-[#A1A1AA] tabular-nums">
                     {coords.lat.toFixed(4)}°, {coords.lng.toFixed(4)}°
                   </p>
@@ -342,21 +342,21 @@ export function BuiltInCameraViewer({
 
               <div className="absolute inset-0 bg-gradient-to-t from-[#0B1220]/95 via-transparent to-[#0B1220]/65 p-5 flex flex-col justify-between">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                  <span className="px-2.5 py-1 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/15 text-white">
+                  <span className="px-2.5 py-1 rounded-xl bg-white/85 backdrop-blur-md border border-slate-200/85 text-[#0B1020]">
                     Live Site Weather &amp; Reference Plate
                   </span>
                   {weather && (
-                    <div className="flex items-center gap-3 px-3 py-1 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/15 text-white tabular-nums">
-                      <span className="inline-flex items-center gap-1"><Thermometer className="w-3.5 h-3.5 text-sky-300" />{weather.temperatureC}°C</span>
+                    <div className="flex items-center gap-3 px-3 py-1 rounded-xl bg-white/85 backdrop-blur-md border border-slate-200/85 text-[#0B1020] tabular-nums">
+                      <span className="inline-flex items-center gap-1"><Thermometer className="w-3.5 h-3.5 text-[#1D4ED8]" />{weather.temperatureC}°C</span>
                       <span className="inline-flex items-center gap-1"><Wind className="w-3.5 h-3.5 text-sky-400" />{weather.windKmh} km/h</span>
-                      <span className="inline-flex items-center gap-1"><Cloud className="w-3.5 h-3.5 text-slate-300" />{weather.cloudCoverPct}%</span>
+                      <span className="inline-flex items-center gap-1"><Cloud className="w-3.5 h-3.5 text-slate-600" />{weather.cloudCoverPct}%</span>
                     </div>
                   )}
                 </div>
 
                 <div className="flex flex-wrap items-end justify-between gap-4">
                   <div className="max-w-lg space-y-1">
-                    <p className="text-xs text-white font-medium">
+                    <p className="text-xs text-[#0B1020] font-medium">
                       {activeCamera ? `${activeCamera.publisher} · ${formatStatusLabel(activeCamera.lastKnownStatus)}` : 'HeritageAR Field Console'}
                     </p>
                     <p className="text-sm text-[#E4E4E7] leading-relaxed">{displaySubtitle}</p>
@@ -365,7 +365,7 @@ export function BuiltInCameraViewer({
                     <button
                       type="button"
                       onClick={() => setMode('device')}
-                      className="glass-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      className="glass-button-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                     >
                       <Camera className="w-3.5 h-3.5" /> Open AR Camera
                     </button>
@@ -373,7 +373,7 @@ export function BuiltInCameraViewer({
                       <button
                         type="button"
                         onClick={() => setMode('embed')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 border border-white/20 text-white text-xs font-semibold hover:bg-white/20 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900/[0.05] border border-slate-200/85 text-[#0B1020] text-xs font-semibold hover:bg-slate-900/[0.08] cursor-pointer"
                       >
                         <Radio className="w-3.5 h-3.5" /> Try Inline Stream
                       </button>
@@ -383,7 +383,7 @@ export function BuiltInCameraViewer({
                         href={officialUrl}
                         target="_blank"
                         rel="noreferrer noopener"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-950/75 backdrop-blur-md border border-white/20 text-white text-xs font-semibold hover:border-white/60"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/85 backdrop-blur-md border border-slate-200/85 text-[#0B1020] text-xs font-semibold hover:border-white/60"
                       >
                         Live Portal <ExternalLink className="w-3.5 h-3.5" />
                       </a>
@@ -408,12 +408,12 @@ export function BuiltInCameraViewer({
               {deviceActive && showHud && (
                 <div className="pointer-events-none absolute inset-0 p-4 flex flex-col justify-between">
                   <div className="flex items-start justify-between gap-4">
-                    <div className="bg-slate-950/75 backdrop-blur-md border border-white/30 rounded-2xl px-3.5 py-2">
-                      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-sky-300">
+                    <div className="bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl px-3.5 py-2">
+                      <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#1D4ED8]">
                         AR Viewfinder · Local Browser Only
                       </p>
-                      <p className="font-display text-xl font-semibold text-white">{displayTitle}</p>
-                      <p className="text-[11px] font-mono text-slate-300 tabular-nums">
+                      <p className="font-display text-xl font-semibold text-[#0B1020]">{displayTitle}</p>
+                      <p className="text-[11px] font-mono text-slate-600 tabular-nums">
                         {coords.lat.toFixed(4)}°, {coords.lng.toFixed(4)}°{weather ? ` · ${weather.temperatureC}°C` : ''}
                       </p>
                     </div>
@@ -422,7 +422,7 @@ export function BuiltInCameraViewer({
                     <div className="w-1.5 h-1.5 rounded-full bg-sky-300" />
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="bg-slate-950/75 backdrop-blur-md border border-white/15 rounded-xl px-3 py-1 text-[11px] text-slate-200">
+                    <span className="bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-xl px-3 py-1 text-[11px] text-slate-800">
                       {displaySubtitle}
                     </span>
                     {snapshotNotice && (
@@ -436,11 +436,11 @@ export function BuiltInCameraViewer({
 
               {!deviceActive && (
                 <div className="p-8 text-center max-w-md space-y-4">
-                  <div className="w-14 h-14 rounded-full bg-white/10 border border-white/30 mx-auto flex items-center justify-center">
-                    <Video className="w-6 h-6 text-white" />
+                  <div className="w-14 h-14 rounded-full bg-slate-900/[0.05] border border-slate-200/85 mx-auto flex items-center justify-center">
+                    <Video className="w-6 h-6 text-[#0B1020]" />
                   </div>
                   <div className="space-y-1.5">
-                    <h3 className="font-display text-2xl font-semibold text-white">Live AR Field Camera</h3>
+                    <h3 className="font-display text-2xl font-semibold text-[#0B1020]">Live AR Field Camera</h3>
                     <p className="text-xs text-[#A1A1AA] leading-relaxed">
                       Activates your phone or laptop camera directly inside HeritageAR with an cobalt landmark HUD and local PNG capture. Video never leaves your device.
                     </p>
@@ -453,7 +453,7 @@ export function BuiltInCameraViewer({
                   <button
                     type="button"
                     onClick={() => void startDeviceCamera()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-white/[0.06] backdrop-blur-xl hover:bg-white/[0.08] text-slate-100 text-sm font-semibold rounded-xl cursor-pointer"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-white/[0.06] backdrop-blur-xl hover:bg-white/[0.08] text-[#0B1020] text-sm font-semibold rounded-xl cursor-pointer"
                   >
                     <Camera className="w-4 h-4" />
                     Start camera
@@ -462,8 +462,8 @@ export function BuiltInCameraViewer({
               )}
 
               {deviceActive && (
-                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-2xl">
-                  <button type="button" onClick={handleCapture} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/10 rounded-xl cursor-pointer">
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-white/85 backdrop-blur-md border border-slate-200/85 px-3 py-1.5 rounded-2xl">
+                  <button type="button" onClick={handleCapture} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#0B1020] hover:bg-slate-900/[0.05] rounded-xl cursor-pointer">
                     <Download className="w-3.5 h-3.5" /> Capture
                   </button>
                   <button
@@ -473,14 +473,14 @@ export function BuiltInCameraViewer({
                       setFacingMode(next);
                       void startDeviceCamera(next);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-white hover:bg-white/10 rounded cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-[#0B1020] hover:bg-slate-900/[0.05] rounded cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" /> Flip
                   </button>
-                  <button type="button" onClick={() => setShowHud((v) => !v)} className="px-2.5 py-1 text-xs text-white hover:bg-white/10 rounded cursor-pointer">
+                  <button type="button" onClick={() => setShowHud((v) => !v)} className="px-2.5 py-1 text-xs text-[#0B1020] hover:bg-slate-900/[0.05] rounded cursor-pointer">
                     {showHud ? 'Hide HUD' : 'HUD'}
                   </button>
-                  <button type="button" onClick={stopDeviceCamera} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-red-400 hover:bg-white/10 rounded cursor-pointer">
+                  <button type="button" onClick={stopDeviceCamera} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-red-400 hover:bg-slate-900/[0.05] rounded cursor-pointer">
                     <VideoOff className="w-3.5 h-3.5" /> Stop
                   </button>
                 </div>
@@ -498,16 +498,16 @@ export function BuiltInCameraViewer({
                 sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
                 referrerPolicy="no-referrer"
                 allow="autoplay; fullscreen; picture-in-picture"
-                className="w-full h-full border-0 bg-[#0A0B0E]"
+                className="w-full h-full border-0 bg-white/85"
               />
-              <div className="absolute top-3 left-3 max-w-sm bg-slate-950/80 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-2 text-[11px] text-slate-200">
+              <div className="absolute top-3 left-3 max-w-sm bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl px-3 py-2 text-[11px] text-slate-800">
                 Bazı yayın portalları güvenlik (X-Frame-Options) nedeniyle çerçeve içi oynatmayı engelleyebilir. Açılmazsa sağ alttan doğrudan açın veya Canlı Görünüm’e geçin.
               </div>
               <div className="absolute bottom-3 right-3 flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setEmbedKey((k) => k + 1)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-950/85 backdrop-blur-md text-white text-xs rounded-xl border border-white/20 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white/85 backdrop-blur-md text-[#0B1020] text-xs rounded-xl border border-slate-200/85 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" /> Reload
                 </button>
@@ -516,7 +516,7 @@ export function BuiltInCameraViewer({
                     href={officialUrl}
                     target="_blank"
                     rel="noreferrer noopener"
-                    className="glass-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-xl"
+                    className="glass-button-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-xl"
                   >
                     Direct Portal <ExternalLink className="w-3.5 h-3.5" />
                   </a>
@@ -528,19 +528,19 @@ export function BuiltInCameraViewer({
 
         {/* Camera Rail */}
         {cameras.length > 1 && !compact && (
-          <aside className="lg:col-span-3 border-t lg:border-t-0 lg:border-l border-white/12 bg-white/[0.06] backdrop-blur-xl flex flex-col max-h-[540px]">
-            <div className="px-4 py-3 border-b border-white/12 flex items-center justify-between text-xs font-medium text-slate-100">
+          <aside className="lg:col-span-3 border-t lg:border-t-0 lg:border-l border-slate-200/85 bg-white/[0.06] backdrop-blur-xl flex flex-col max-h-[540px]">
+            <div className="px-4 py-3 border-b border-slate-200/85 flex items-center justify-between text-xs font-medium text-[#0B1020]">
               <span>Cameras ({cameras.length})</span>
               <div className="flex items-center gap-1">
-                <button type="button" onClick={() => handleStep(-1)} className="p-1 border border-white/15 rounded-xl hover:bg-white/[0.05] cursor-pointer">
+                <button type="button" onClick={() => handleStep(-1)} className="p-1 border border-slate-200/85 rounded-xl hover:bg-white/[0.05] cursor-pointer">
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => handleStep(1)} className="p-1 border border-white/15 rounded-xl hover:bg-white/[0.05] cursor-pointer">
+                <button type="button" onClick={() => handleStep(1)} className="p-1 border border-slate-200/85 rounded-xl hover:bg-white/[0.05] cursor-pointer">
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
-            <div className="overflow-y-auto divide-y divide-white/10 flex-1">
+            <div className="overflow-y-auto divide-y divide-slate-200/80 flex-1">
               {cameras.map((cam) => {
                 const isSelected = activeCamera?.id === cam.id;
                 return (
@@ -552,10 +552,10 @@ export function BuiltInCameraViewer({
                       isSelected ? 'bg-white/[0.10]' : 'hover:bg-white/[0.05]'
                     }`}
                   >
-                    <p className={`text-xs leading-snug ${isSelected ? 'font-semibold text-sky-300' : 'font-medium text-slate-100'}`}>
+                    <p className={`text-xs leading-snug ${isSelected ? 'font-semibold text-[#1D4ED8]' : 'font-medium text-[#0B1020]'}`}>
                       {cam.name}
                     </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5 truncate">{cam.publisher}</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">{cam.publisher}</p>
                   </button>
                 );
               })}

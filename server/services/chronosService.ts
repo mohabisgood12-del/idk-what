@@ -33,6 +33,22 @@ export interface WorldNewsItemDTO {
   region: 'Global' | 'Europe' | 'MENA' | 'Asia' | 'Americas' | 'Africa';
   publishedAt: string;
   summary: string;
+  thumbnailUrl?: string | null;
+}
+
+export function dedupeThumbnails<T extends { thumbnailUrl?: string | null }>(
+  items: T[],
+  usedUrls: Set<string> = new Set(),
+): T[] {
+  return items.map((item) => {
+    const raw = item.thumbnailUrl?.trim();
+    if (!raw) return item;
+    if (usedUrls.has(raw)) {
+      return { ...item, thumbnailUrl: null };
+    }
+    usedUrls.add(raw);
+    return item;
+  });
 }
 
 export interface PrimeResearchResultDTO {
@@ -53,8 +69,11 @@ export interface PrimeResearchResultDTO {
 
 const wikiCache = new Map<string, { at: number; data: WikiDeepDiveDTO | null }>();
 const wikiSearchCache = new Map<string, { at: number; items: WikiSearchHitDTO[] }>();
+const wikiThumbCache = new Map<string, { at: number; url: string | null }>();
 const WIKI_TTL_MS = 30 * 60 * 1000;
+const WIKI_THUMB_TTL_MS = 60 * 60 * 1000;
 const WIKI_CACHE_MAX = 1000;
+const WIKI_THUMB_CACHE_MAX = 6000;
 
 const newsCacheByLang = new Map<string, { at: number; items: WorldNewsItemDTO[]; sources: string[] }>();
 const NEWS_TTL_MS = 10 * 60 * 1000;
@@ -448,8 +467,108 @@ export async function searchWikiLive(
     }
   }
 
+  // Enrich search hits with thumbnails grouped by wiki language
+  const enTitles = items.filter((i) => i.lang === 'en').map((i) => i.title);
+  const localTitles = items.filter((i) => i.lang !== 'en').map((i) => i.title);
+  const [enThumbs, localThumbs] = await Promise.all([
+    resolveWikiThumbnailsBatch(enTitles, 'en'),
+    resolveWikiThumbnailsBatch(localTitles, wikiLang),
+  ]);
+  items = dedupeThumbnails(
+    items.map((h) => ({
+      ...h,
+      thumbnailUrl: (h.lang === 'en' ? enThumbs.get(h.title) : localThumbs.get(h.title)) ?? null,
+    })),
+  );
+
   setBoundedCache(wikiSearchCache, cacheKey, { at: Date.now(), items });
   return items;
+}
+
+export async function resolveWikiThumbnailsBatch(
+  titles: string[],
+  lang = 'en',
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const cleanList = [...new Set(titles.map((t) => t.trim()).filter((t) => t.length >= 2))];
+  if (cleanList.length === 0) return result;
+
+  const wikiLang = getWikiLang(lang);
+  const now = Date.now();
+  const missing: string[] = [];
+
+  for (const t of cleanList) {
+    const key = `${wikiLang}:${t.toLowerCase()}`;
+    const hit = wikiThumbCache.get(key);
+    if (hit && now - hit.at < WIKI_THUMB_TTL_MS) {
+      if (hit.url) result.set(t, hit.url);
+    } else {
+      missing.push(t);
+    }
+  }
+
+  if (missing.length === 0 || process.env.NODE_ENV === 'test') {
+    return result;
+  }
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < missing.length; i += 45) {
+    chunks.push(missing.slice(i, i + 45));
+  }
+
+  await Promise.allSettled(
+    chunks.map(async (chunk) => {
+      try {
+        const url =
+          `https://${wikiLang}.wikipedia.org/w/api.php?action=query&prop=pageimages&piprop=thumbnail` +
+          `&pithumbsize=480&pilicense=any&redirects=1&format=json&origin=*&titles=${encodeURIComponent(chunk.join('|'))}`;
+        const res = await fetch(url, {
+          headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+          signal: AbortSignal.timeout(2200),
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          query?: {
+            normalized?: { from: string; to: string }[];
+            redirects?: { from: string; to: string }[];
+            pages?: Record<string, { title?: string; thumbnail?: { source?: string } }>;
+          };
+        };
+
+        const normMap = new Map<string, string>();
+        for (const n of json.query?.normalized ?? []) normMap.set(n.from, n.to);
+        const redirMap = new Map<string, string>();
+        for (const r of json.query?.redirects ?? []) redirMap.set(r.from, r.to);
+
+        const titleToThumb = new Map<string, string>();
+        for (const page of Object.values(json.query?.pages ?? {})) {
+          if (page.title && page.thumbnail?.source) {
+            titleToThumb.set(page.title, page.thumbnail.source);
+          }
+        }
+
+        for (const orig of chunk) {
+          let cur = normMap.get(orig) ?? orig;
+          for (let step = 0; step < 3; step += 1) {
+            const next = redirMap.get(cur);
+            if (!next) break;
+            cur = next;
+          }
+          const src = titleToThumb.get(cur) ?? titleToThumb.get(orig) ?? null;
+          if (wikiThumbCache.size >= WIKI_THUMB_CACHE_MAX) {
+            const oldest = wikiThumbCache.keys().next().value;
+            if (oldest !== undefined) wikiThumbCache.delete(oldest);
+          }
+          wikiThumbCache.set(`${wikiLang}:${orig.toLowerCase()}`, { at: Date.now(), url: src });
+          if (src) result.set(orig, src);
+        }
+      } catch {
+        // Ignore transient Wikimedia network timeouts; client gracefully uses domain artwork
+      }
+    }),
+  );
+
+  return result;
 }
 
 export async function fetchChronosWikiSummary(title: string, lang: string = 'tr'): Promise<WikiDeepDiveDTO | null> {
@@ -537,27 +656,187 @@ export async function runPrimeResearch(
     .filter((c) => foldText(`${c.name} ${c.publisher} ${c.category}`).includes(qFold))
     .slice(0, 12);
 
-  // Live Wikipedia full lookup + related articles in parallel
-  const [wikiPrimary, wikiRelated] = await Promise.all([
+  // Live Wikipedia full lookup + related articles + batch thumbnails in parallel
+  const figTitles = figRes.items.map((f) => f.wikiTitle || f.name);
+  const civTitles = civRes.items.map((c) => c.wikiTitle || c.name);
+  const monumentThumbPairs = monuments
+    .filter((m) => !m.thumbnailUrl)
+    .map((m) => {
+      const loc = store.locations.get(m.id);
+      const wikiPart = loc?.wikipediaUrl?.split('/wiki/')[1];
+      const title = wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, ' ') : m.officialName;
+      return { id: m.id, title };
+    });
+
+  const [wikiPrimary, wikiRelated, batchThumbs] = await Promise.all([
     fetchChronosWikiSummary(q, lang),
     searchWikiLive(q, lang, 10),
+    resolveWikiThumbnailsBatch(
+      [...figTitles, ...civTitles, ...monumentThumbPairs.map((p) => p.title)],
+      'en',
+    ),
   ]);
+
+  const usedUrls = new Set<string>();
+  if (wikiPrimary?.thumbnailUrl) {
+    usedUrls.add(wikiPrimary.thumbnailUrl.trim());
+  }
+
+  const enrichedFigures = dedupeThumbnails(
+    figRes.items.map((f) => ({
+      ...f,
+      thumbnailUrl: f.thumbnailUrl ?? batchThumbs.get((f.wikiTitle || f.name).trim()) ?? null,
+    })),
+    usedUrls,
+  );
+  const enrichedCivs = dedupeThumbnails(
+    civRes.items.map((c) => ({
+      ...c,
+      thumbnailUrl: c.thumbnailUrl ?? batchThumbs.get((c.wikiTitle || c.name).trim()) ?? null,
+    })),
+    usedUrls,
+  );
+  const enrichedMonuments = dedupeThumbnails(
+    monuments.map((m) => {
+      if (m.thumbnailUrl) return m;
+      const pair = monumentThumbPairs.find((p) => p.id === m.id);
+      const resolved = pair ? batchThumbs.get(pair.title.trim()) ?? null : null;
+      if (resolved) {
+        const loc = store.locations.get(m.id);
+        if (loc) loc.thumbnailUrl = resolved;
+      }
+      return { ...m, thumbnailUrl: resolved };
+    }),
+    usedUrls,
+  );
+  const dedupedRelated = dedupeThumbnails(wikiRelated, usedUrls);
+  const dedupedCameras = dedupeThumbnails(cameras, usedUrls);
 
   return {
     query: q,
     lang,
     tookMs: Date.now() - started,
     wikiPrimary,
-    wikiRelated,
-    figures: figRes.items,
+    wikiRelated: dedupedRelated,
+    figures: enrichedFigures,
     figuresTotal: figRes.total,
-    civilizations: civRes.items,
+    civilizations: enrichedCivs,
     civilizationsTotal: civRes.total,
-    monuments,
+    monuments: enrichedMonuments,
     districts: cityRes.items,
     districtsTotal: cityRes.total,
-    cameras,
+    cameras: dedupedCameras,
   };
+}
+
+const HUB_CATEGORY_TITLES: Record<string, string> = {
+  '/categories': 'Cabinet of curiosities',
+  '/learn': 'University of Bologna',
+  '/games': 'Royal Game of Ur',
+  '/studio': 'Vitruvian Man',
+  '/passport': 'World Heritage Site',
+  '/voyages': 'Marco Polo',
+  '/curate': 'Louvre',
+  '/soundscape': 'Ancient Theatre of Epidaurus',
+  '/chronicle': 'Gutenberg Bible',
+  '/websites': 'Plantin-Moretus Museum',
+  '/figures': 'Bust of Nefertiti',
+  '/civilizations': 'Persepolis',
+  '/provinces': 'Carta marina',
+  '/scan': 'Topographic map',
+  '/eras': 'Astrolabe',
+  '/#collection': 'Rosetta Stone',
+  '/cameras': 'Camera obscura',
+  '/map': 'Fra Mauro map',
+  '/timeline': 'Antikythera mechanism',
+  '/solar-system': 'Armillary sphere',
+  '/monitor': 'Printing press',
+  '/quests': 'Compass',
+};
+
+const HUB_TOPIC_TITLES: Record<string, string> = {
+  architecture: 'Fallingwater',
+  battles: 'Battle of Thermopylae',
+  inventions: 'Steam engine',
+  mythology: 'Pythia',
+  capitals: 'Samarkand',
+  unesco: 'Pompeii',
+  'trade-routes': 'Silk Road',
+  philosophy: 'The School of Athens',
+  'art-movements': 'The Starry Night',
+  archaeology: 'Tutankhamun',
+};
+
+let hubThumbsCache: {
+  at: number;
+  moduleThumbs: Record<string, string | null>;
+  categoryThumbs: Record<string, string | null>;
+  topicThumbs: Record<string, string | null>;
+} | null = null;
+
+export async function resolveHubThumbnails() {
+  if (hubThumbsCache && Date.now() - hubThumbsCache.at < WIKI_THUMB_TTL_MS) {
+    return hubThumbsCache;
+  }
+
+  const allTitles = [
+    ...Object.values(HUB_CATEGORY_TITLES),
+    ...Object.values(HUB_TOPIC_TITLES),
+  ];
+  const thumbMap = await resolveWikiThumbnailsBatch(allTitles, 'en');
+  const used = new Set<string>();
+
+  const claimUnique = (title: string): string | null => {
+    const raw = thumbMap.get(title)?.trim() ?? null;
+    if (!raw || used.has(raw)) return null;
+    used.add(raw);
+    return raw;
+  };
+
+  const categoryThumbs: Record<string, string | null> = {};
+  for (const [route, title] of Object.entries(HUB_CATEGORY_TITLES)) {
+    categoryThumbs[route] = claimUnique(title);
+  }
+
+  const topicThumbs: Record<string, string | null> = {};
+  for (const [slug, title] of Object.entries(HUB_TOPIC_TITLES)) {
+    topicThumbs[slug] = claimUnique(title);
+  }
+
+  const moduleRoutes = [
+    '/learn',
+    '/games',
+    '/studio',
+    '/passport',
+    '/voyages',
+    '/curate',
+    '/soundscape',
+    '/chronicle',
+    '/websites',
+    '/categories',
+    '/figures',
+    '/civilizations',
+    '/provinces',
+    '/eras',
+    '/timeline',
+    '/solar-system',
+    '/monitor',
+  ];
+  const moduleThumbs: Record<string, string | null> = {};
+  for (const route of moduleRoutes) {
+    moduleThumbs[route] = categoryThumbs[route] ?? null;
+  }
+
+  const entry = {
+    at: Date.now(),
+    moduleThumbs,
+    categoryThumbs,
+    topicThumbs,
+  };
+  if (process.env.NODE_ENV !== 'test') {
+    hubThumbsCache = entry;
+  }
+  return entry;
 }
 
 // ===== WORLD NEWS MONITOR (KEYLESS RSS PROXY WITH SSRF GUARD) =====
@@ -601,6 +880,24 @@ const RSS_FEEDS = [
   { source: 'DW World', url: 'https://rss.dw.com/xml/rss-en-world' },
 ];
 
+function extractRssImage(block: string): string | null {
+  const patterns = [
+    /<media:thumbnail[^>]+url=["']([^"']+)["']/i,
+    /<media:content[^>]+url=["']([^"']+)["']/i,
+    /<enclosure[^>]+url=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i,
+    /<img[^>]+src=["']([^"']+)["']/i,
+  ];
+  for (const re of patterns) {
+    const m = block.match(re);
+    if (!m) continue;
+    const raw = m[1].replace(/&amp;/g, '&').trim();
+    if (!/^https:\/\//i.test(raw)) continue;
+    if (/bbc_news_120x60|logo|placeholder|1x1|pixel/i.test(raw)) continue;
+    return raw;
+  }
+  return null;
+}
+
 function parseRssItems(xml: string, defaultSource: string): WorldNewsItemDTO[] {
   const items: WorldNewsItemDTO[] = [];
   const blocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
@@ -619,6 +916,7 @@ function parseRssItems(xml: string, defaultSource: string): WorldNewsItemDTO[] {
     const rawSummary = descMatch ? decodeXmlEntities(descMatch[1]).slice(0, 260) : '';
     const summary = rawSummary === rawTitle ? '' : rawSummary;
     const publishedAt = dateMatch ? decodeXmlEntities(dateMatch[1]) : new Date().toISOString();
+    const thumbnailUrl = extractRssImage(b);
     items.push({
       id: `${source.toLowerCase().replace(/\s+/g, '-')}-${i}-${title.slice(0, 12).replace(/\W/g, '')}`,
       title,
@@ -627,6 +925,7 @@ function parseRssItems(xml: string, defaultSource: string): WorldNewsItemDTO[] {
       region: classifyRegion(`${title} ${summary}`),
       publishedAt,
       summary,
+      thumbnailUrl,
     });
   }
   return items;
@@ -658,7 +957,7 @@ export async function fetchWorldMonitorNews(params: { q?: string; region?: strin
       for (const s of settled) {
         if (s.status === 'fulfilled') combined.push(...s.value);
       }
-      return combined;
+      return dedupeThumbnails(combined);
     };
 
     let combined = await fetchFeedList(feeds);

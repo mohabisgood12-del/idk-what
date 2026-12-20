@@ -49,6 +49,32 @@ export const LANGUAGES = [
   'th',
   'he',
   'ur',
+  'bn',
+  'pa',
+  'ta',
+  'te',
+  'mr',
+  'gu',
+  'kn',
+  'ml',
+  'sw',
+  'am',
+  'yo',
+  'ha',
+  'af',
+  'ms',
+  'tl',
+  'ro',
+  'cs',
+  'hu',
+  'sk',
+  'bg',
+  'sr',
+  'hr',
+  'da',
+  'no',
+  'fi',
+  'ca',
 ] as const;
 export type Language = (typeof LANGUAGES)[number];
 
@@ -217,16 +243,18 @@ export const deleteAccountSchema = z.object({
 
 export const assistantAskSchema = z.object({
   locationId: z.string().trim().max(120).optional().nullable(),
-  question: z.string().trim().min(2).max(500),
+  question: z.string().trim().min(2).max(800),
   language: z.enum(LANGUAGES).optional(),
+  model: z.string().trim().max(80).optional(),
+  webSearch: z.boolean().optional().default(true),
   history: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().max(1000),
+        content: z.string().max(1500),
       }),
     )
-    .max(6)
+    .max(8)
     .optional(),
 });
 
@@ -449,6 +477,7 @@ export interface CameraDTO {
   lastVerifiedAt: string | null;
   lastCheckedAt: string | null;
   distanceKm?: number;
+  thumbnailUrl?: string | null;
 }
 
 export interface ArModelDTO {
@@ -574,12 +603,27 @@ export interface AssistantCitationDTO {
   label: string;
   url: string | null;
   sourceName: string;
+  kind?: 'atlas' | 'web' | 'news';
+}
+
+export interface AssistantModelDTO {
+  id: string;
+  label: string;
+  provider: string;
+  tier: 'keyless' | 'hf-router' | 'local';
+  available: boolean;
+  description: string;
 }
 
 export interface AssistantAnswerDTO {
   answer: string;
   mode: 'extractive_fallback' | 'ai';
   provider: string | null;
+  modelUsed?: string | null;
+  webSourcesUsed?: number;
+  searchQueries?: string[];
+  groundedDate?: string;
+  followUpPrompts?: string[];
   locationId: string | null;
   locationName: string | null;
   citations: AssistantCitationDTO[];
@@ -607,6 +651,7 @@ export interface QuestDTO {
     completedSteps: number[];
     completedAt: string | null;
   };
+  thumbnailUrl?: string | null;
 }
 
 export interface QuizSummaryDTO {
@@ -615,6 +660,7 @@ export interface QuizSummaryDTO {
   description: string;
   questionCount: number;
   locationSlug: string | null;
+  thumbnailUrl?: string | null;
 }
 
 export interface QuizDetailDTO extends QuizSummaryDTO {

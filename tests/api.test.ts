@@ -18,11 +18,11 @@ test('HeritageAR API & security hardening suite', async (t) => {
   const { server, baseUrl, store } = await startTestServer();
   t.after(() => server.close());
 
-  await t.test('returns 72 global seeded locations with multilingual translations', async () => {
+  await t.test('returns 120 global seeded locations with multilingual translations', async () => {
     const res = await fetch(`${baseUrl}/api/v1/locations?limit=200&lang=tr`);
     assert.equal(res.status, 200);
     const data = (await res.json()) as { items: { slug: string; localizedName: string }[]; total: number };
-    assert.ok(data.total >= 70, `Expected at least 70 global locations, got ${data.total}`);
+    assert.ok(data.total >= 115, `Expected at least 115 global locations, got ${data.total}`);
     const hs = data.items.find((l) => l.slug === 'hagia-sophia');
     assert.equal(hs?.localizedName, 'Ayasofya');
     const col = data.items.find((l) => l.slug === 'colosseum');

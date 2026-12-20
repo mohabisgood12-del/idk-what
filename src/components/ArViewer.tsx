@@ -798,9 +798,9 @@ export function ArViewer({ experience }: ArViewerProps) {
   };
 
   return (
-    <div className="border border-white/12 bg-white/[0.06] backdrop-blur-xl overflow-hidden">
+    <div className="border border-slate-200/85 bg-white/[0.06] backdrop-blur-xl overflow-hidden">
       {/* Relative WebGL Viewport with collapsible bottom dock */}
-      <div className="relative w-full h-[460px] sm:h-[520px] bg-[#0C0D10]">
+      <div className="relative w-full h-[460px] sm:h-[520px] bg-white/85">
         {webglReady ? (
           <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
         ) : (
@@ -810,8 +810,8 @@ export function ArViewer({ experience }: ArViewerProps) {
         )}
 
         {/* Minimal top-left title badge */}
-        <div className="pointer-events-none absolute top-4 left-4 bg-slate-950/75 backdrop-blur-md border border-white/15 rounded-2xl px-3.5 py-2">
-          <p className="text-[10px] font-mono tracking-wider text-sky-200">
+        <div className="pointer-events-none absolute top-4 left-4 bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl px-3.5 py-2">
+          <p className="text-[10px] font-mono tracking-wider text-blue-700">
             3D Reconstruction · {experience.periodLabel}
           </p>
           <p className="font-display text-lg font-medium text-[#FFFFFF] leading-tight mt-0.5">
@@ -824,33 +824,33 @@ export function ArViewer({ experience }: ArViewerProps) {
           <button
             type="button"
             onClick={() => setDockOpen((v) => !v)}
-            className="mb-1.5 inline-flex items-center gap-1 px-3 py-1 bg-slate-950/85 backdrop-blur-md border border-white/15 rounded-t-xl text-[11px] font-medium text-[#FFFFFF] hover:bg-sky-500/80 cursor-pointer"
+            className="mb-1.5 inline-flex items-center gap-1 px-3 py-1 bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-t-xl text-[11px] font-medium text-[#FFFFFF] hover:bg-sky-500/80 cursor-pointer"
           >
             {dockOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
             {dockOpen ? 'Hide controls' : 'Show controls'}
           </button>
 
           {dockOpen && (
-            <div className="w-full bg-slate-950/88 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-lg">
+            <div className="w-full bg-white/85 backdrop-blur-md border border-slate-200/85 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-lg">
               <div className="flex flex-wrap items-center gap-1">
                 {(['establishing', 'aerial', 'detail', 'elevation'] as CameraPreset[]).map((p) => (
                   <button
                     key={p}
                     type="button"
                     onClick={() => jumpPreset(p)}
-                    className="px-2.5 py-1.5 rounded-xl text-[#E5E0D5] hover:bg-white/10 hover:text-white capitalize cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-xl text-[#E5E0D5] hover:bg-slate-900/[0.05] hover:text-[#0B1020] capitalize cursor-pointer"
                   >
                     {p}
                   </button>
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 border-l border-white/15 pl-2">
+              <div className="flex items-center gap-1 border-l border-slate-200/85 pl-2">
                 <button
                   type="button"
                   onClick={() => setLighting('golden')}
                   className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl cursor-pointer ${
-                    lighting === 'golden' ? 'bg-white/25 text-white border border-white/25' : 'text-slate-300 hover:bg-white/10 border border-transparent'
+                    lighting === 'golden' ? 'bg-white/25 text-[#0B1020] border border-slate-200/85' : 'text-slate-600 hover:bg-slate-900/[0.05] border border-transparent'
                   }`}
                 >
                   <Sunset className="w-3.5 h-3.5" />
@@ -859,7 +859,7 @@ export function ArViewer({ experience }: ArViewerProps) {
                   type="button"
                   onClick={() => setLighting('day')}
                   className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl cursor-pointer ${
-                    lighting === 'day' ? 'bg-white/25 text-white border border-white/25' : 'text-slate-300 hover:bg-white/10 border border-transparent'
+                    lighting === 'day' ? 'bg-white/25 text-[#0B1020] border border-slate-200/85' : 'text-slate-600 hover:bg-slate-900/[0.05] border border-transparent'
                   }`}
                 >
                   <Sun className="w-3.5 h-3.5" />
@@ -868,19 +868,19 @@ export function ArViewer({ experience }: ArViewerProps) {
                   type="button"
                   onClick={() => setLighting('night')}
                   className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xl cursor-pointer ${
-                    lighting === 'night' ? 'bg-white/25 text-white border border-white/25' : 'text-slate-300 hover:bg-white/10 border border-transparent'
+                    lighting === 'night' ? 'bg-white/25 text-[#0B1020] border border-slate-200/85' : 'text-slate-600 hover:bg-slate-900/[0.05] border border-transparent'
                   }`}
                 >
                   <Moon className="w-3.5 h-3.5" />
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 border-l border-white/15 pl-2">
+              <div className="flex items-center gap-1 border-l border-slate-200/85 pl-2">
                 <button
                   type="button"
                   onClick={() => setAutoRotate((v) => !v)}
                   aria-label="Toggle auto-rotate"
-                  className="p-1.5 rounded-xl text-[#E5E0D5] hover:bg-white/10 cursor-pointer"
+                  className="p-1.5 rounded-xl text-[#E5E0D5] hover:bg-slate-900/[0.05] cursor-pointer"
                 >
                   {autoRotate ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                 </button>
@@ -889,7 +889,7 @@ export function ArViewer({ experience }: ArViewerProps) {
                   onClick={() => setWireframe((v) => !v)}
                   aria-label="Toggle wireframe inspection"
                   className={`p-1.5 rounded-xl cursor-pointer ${
-                    wireframe ? 'bg-white/25 text-white border border-white/25' : 'text-slate-300 hover:bg-white/10 border border-transparent'
+                    wireframe ? 'bg-white/25 text-[#0B1020] border border-slate-200/85' : 'text-slate-600 hover:bg-slate-900/[0.05] border border-transparent'
                   }`}
                 >
                   <Eye className="w-3.5 h-3.5" />
@@ -898,7 +898,7 @@ export function ArViewer({ experience }: ArViewerProps) {
                   type="button"
                   onClick={() => jumpPreset('establishing')}
                   aria-label="Reset camera"
-                  className="p-1.5 rounded-xl text-[#E5E0D5] hover:bg-white/10 cursor-pointer"
+                  className="p-1.5 rounded-xl text-[#E5E0D5] hover:bg-slate-900/[0.05] cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
@@ -909,14 +909,14 @@ export function ArViewer({ experience }: ArViewerProps) {
       </div>
 
       {/* Provenance & disclaimer footer */}
-      <div className="px-5 py-3 border-t border-white/12 bg-white/[0.06] backdrop-blur-xl flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+      <div className="px-5 py-3 border-t border-slate-200/85 bg-white/[0.06] backdrop-blur-xl flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
         <span>
           Interactive WebGL study · Drag to orbit, scroll to zoom · {formatStatusLabel(experience.verificationStatus)}
         </span>
         <button
           type="button"
           onClick={() => setShowProvenance((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-sky-300 font-medium hover:underline cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[#1D4ED8] font-medium hover:underline cursor-pointer"
         >
           <Info className="w-3.5 h-3.5" />
           {showProvenance ? 'Hide provenance' : 'Model provenance'}
@@ -924,21 +924,21 @@ export function ArViewer({ experience }: ArViewerProps) {
       </div>
 
       {showProvenance && (
-        <div className="px-5 py-4 border-t border-white/12 bg-white/[0.05] grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-slate-200">
+        <div className="px-5 py-4 border-t border-slate-200/85 bg-white/[0.05] grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-slate-800">
           <div>
-            <p className="text-slate-400 font-medium">Reconstruction method</p>
+            <p className="text-slate-500 font-medium">Reconstruction method</p>
             <p className="mt-1">{experience.model.reconstructionMethod}</p>
           </div>
           <div>
-            <p className="text-slate-400 font-medium">Creator &amp; license</p>
+            <p className="text-slate-500 font-medium">Creator &amp; license</p>
             <p className="mt-1">{experience.model.creator} · {experience.model.license}</p>
           </div>
           <div>
-            <p className="text-slate-400 font-medium">Estimated accuracy</p>
+            <p className="text-slate-500 font-medium">Estimated accuracy</p>
             <p className="mt-1">{experience.model.estimatedAccuracy}</p>
           </div>
           <div>
-            <p className="text-slate-400 font-medium">Known uncertainties</p>
+            <p className="text-slate-500 font-medium">Known uncertainties</p>
             <p className="mt-1">{experience.model.knownUncertainties || 'Illustrative architectural proportions.'}</p>
           </div>
         </div>

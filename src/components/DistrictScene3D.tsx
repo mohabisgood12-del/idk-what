@@ -464,12 +464,12 @@ export function DistrictScene3D({
   if (loadError) {
     return (
       <div className="glass-panel rounded-[2rem] h-[420px] flex flex-col items-center justify-center p-6 text-center gap-3">
-        <p className="text-sm text-slate-200">{loadError}</p>
+        <p className="text-sm text-slate-800">{loadError}</p>
         <a
           href={`https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=15/${lat}/${lng}`}
           target="_blank"
           rel="noreferrer noopener"
-          className="glass-btn-primary px-4 py-2 rounded-2xl text-xs font-semibold"
+          className="glass-button-primary px-4 py-2 rounded-2xl text-xs font-semibold"
         >
           OpenStreetMap'te Aç →
         </a>
@@ -480,7 +480,7 @@ export function DistrictScene3D({
   return (
     <div
       ref={wrapperRef}
-      className="relative glass-panel rounded-[2rem] overflow-hidden h-[420px] sm:h-[520px] border border-white/15"
+      className="relative glass-panel rounded-[2rem] overflow-hidden h-[420px] sm:h-[520px] border border-slate-200/85"
     >
       <div ref={containerRef} className="w-full h-full" />
 
@@ -489,8 +489,8 @@ export function DistrictScene3D({
       <div className="absolute top-4 left-4 glass-nav rounded-2xl px-3.5 py-2 flex items-center gap-2.5 max-w-[60%]">
         <span className="w-2 h-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8] shrink-0" />
         <div className="min-w-0">
-          <p className="text-xs font-semibold text-white truncate">{placeName}</p>
-          <p className="font-mono text-[10px] text-slate-300 tabular-nums">
+          <p className="text-xs font-semibold text-[#0B1020] truncate">{placeName}</p>
+          <p className="font-mono text-[10px] text-slate-600 tabular-nums">
             {isTr ? '3B Binalar & Arazi · ' : '3D Buildings & Terrain · '}
             {lat.toFixed(4)}, {lng.toFixed(4)}
           </p>
@@ -498,7 +498,7 @@ export function DistrictScene3D({
       </div>
 
       <div className="absolute top-4 right-4 flex items-center gap-1 glass-nav rounded-2xl p-1">
-        <Layers className="w-3.5 h-3.5 text-slate-300 ml-1.5 mr-0.5 hidden sm:block" />
+        <Layers className="w-3.5 h-3.5 text-slate-600 ml-1.5 mr-0.5 hidden sm:block" />
         {(
           [
             { id: 'dark3d', labelTr: 'Gece 3B', labelEn: 'Dark 3D' },
@@ -511,7 +511,7 @@ export function DistrictScene3D({
             type="button"
             onClick={() => setMode(m.id)}
             className={`px-2.5 py-1 rounded-xl text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-              mode === m.id ? 'bg-white text-[#0B1220]' : 'text-slate-200 hover:bg-white/10'
+              mode === m.id ? 'bg-white text-[#0B1220]' : 'text-slate-800 hover:bg-slate-900/[0.05]'
             }`}
           >
             {isTr ? m.labelTr : m.labelEn}
@@ -524,7 +524,7 @@ export function DistrictScene3D({
           type="button"
           onClick={() => setOrbiting((v) => !v)}
           className={`glass-nav inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-medium cursor-pointer transition-colors ${
-            orbiting ? 'bg-sky-400/25 text-sky-100 border-sky-300/40' : 'text-white hover:bg-white/15'
+            orbiting ? 'bg-sky-400/25 text-blue-800 border-sky-300/40' : 'text-white hover:bg-slate-900/[0.05]'
           }`}
         >
           {orbiting ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -534,9 +534,9 @@ export function DistrictScene3D({
         <button
           type="button"
           onClick={handleToggleTilt}
-          className="glass-nav inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-medium text-white hover:bg-white/15 cursor-pointer"
+          className="glass-nav inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-medium text-[#0B1020] hover:bg-slate-900/[0.05] cursor-pointer"
         >
-          <Compass className="w-3.5 h-3.5 text-sky-300" />
+          <Compass className="w-3.5 h-3.5 text-[#1D4ED8]" />
           {tilted ? '2D' : '3D'}
         </button>
 
@@ -544,7 +544,7 @@ export function DistrictScene3D({
           type="button"
           onClick={handleReset}
           title={isTr ? 'Görünümü sıfırla' : 'Reset view'}
-          className="glass-nav p-2 rounded-2xl text-white hover:bg-white/15 cursor-pointer"
+          className="glass-nav p-2 rounded-2xl text-[#0B1020] hover:bg-slate-900/[0.05] cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
@@ -553,7 +553,7 @@ export function DistrictScene3D({
           type="button"
           onClick={handleFullscreen}
           title={isTr ? 'Tam ekran' : 'Fullscreen'}
-          className="glass-nav p-2 rounded-2xl text-white hover:bg-white/15 cursor-pointer"
+          className="glass-nav p-2 rounded-2xl text-[#0B1020] hover:bg-slate-900/[0.05] cursor-pointer"
         >
           {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
         </button>

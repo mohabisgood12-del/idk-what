@@ -104,11 +104,11 @@ export function SearchLoadingScreen({
         className="glass-panel rounded-3xl py-10 px-6 flex flex-col items-center justify-center text-center gap-3"
       >
         <div className="w-11 h-11 rounded-2xl bg-sky-500/15 border border-sky-400/25 flex items-center justify-center">
-          <Loader2 className="w-5 h-5 text-sky-300 animate-spin" />
+          <Loader2 className="w-5 h-5 text-[#1D4ED8] animate-spin" />
         </div>
         <div className="space-y-1">
-          <p className="font-display text-base font-semibold text-white">{heading}</p>
-          <p className="text-xs text-slate-400">{subtitle ?? steps[stepIndex]}</p>
+          <p className="font-display text-base font-semibold text-[#0B1020]">{heading}</p>
+          <p className="text-xs text-slate-500">{subtitle ?? steps[stepIndex]}</p>
         </div>
       </div>
     );
@@ -122,13 +122,13 @@ export function SearchLoadingScreen({
     >
       <div className="relative w-16 h-16 flex items-center justify-center">
         <div className="absolute inset-0 rounded-full border-2 border-sky-400/20 border-t-sky-300 animate-spin" />
-        <div className="w-11 h-11 rounded-full bg-white/8 border border-white/15 flex items-center justify-center">
-          <Search className="w-4 h-4 text-sky-200" />
+        <div className="w-11 h-11 rounded-full bg-slate-900/[0.05] border border-slate-200/85 flex items-center justify-center">
+          <Search className="w-4 h-4 text-blue-700" />
         </div>
       </div>
       <div className="space-y-1.5 max-w-md">
-        <h2 className="font-display text-lg sm:text-xl font-semibold text-white">{heading}</h2>
-        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+        <h2 className="font-display text-lg sm:text-xl font-semibold text-[#0B1020]">{heading}</h2>
+        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
           {subtitle ?? steps[stepIndex]}
         </p>
       </div>

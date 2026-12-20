@@ -209,7 +209,7 @@ export function MiniGlobe3D() {
   if (webglFailed) {
     return (
       <div className="w-full h-[300px] sm:h-[360px] flex items-center justify-center">
-        <div className="w-52 h-52 rounded-full glass-panel flex items-center justify-center text-sky-200 font-mono text-xs tracking-widest uppercase">
+        <div className="w-52 h-52 rounded-full glass-panel flex items-center justify-center text-blue-700 font-mono text-xs tracking-widest uppercase">
           Global Atlas
         </div>
       </div>

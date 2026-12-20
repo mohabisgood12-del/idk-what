@@ -6,6 +6,7 @@ import { useApp } from '../context/AuthContext.tsx';
 import { UI_COPY } from '../lib/i18n.ts';
 import { EXTRA_COPY, TOPIC_SLUGS, type TopicSlug } from '../lib/extraCopy.ts';
 import { SearchLoadingScreen } from '../components/SearchLoadingScreen.tsx';
+import { EntityImage, dedupeMediaUrls } from '../lib/domainArt.ts';
 
 function isValidTopicSlug(value: string | undefined): value is TopicSlug {
   return Boolean(value && (TOPIC_SLUGS as readonly string[]).includes(value));
@@ -26,6 +27,7 @@ export function TopicCategoryPage() {
   const [loading, setLoading] = useState(true);
 
   const [selectedTitle, setSelectedTitle] = useState<string | null>(null);
+  const [selectedThumb, setSelectedThumb] = useState<string | null>(null);
   const [article, setArticle] = useState<ChronosWikiDTO | null>(null);
   const [articleLoading, setArticleLoading] = useState(false);
 
@@ -40,7 +42,7 @@ export function TopicCategoryPage() {
     api
       .exploreTopicCategory(slug, lang, activeQuery || undefined)
       .then((res) => {
-        if (alive) setItems(res.items);
+        if (alive) setItems(dedupeMediaUrls(res.items));
       })
       .catch(() => {
         if (alive) setItems([]);
@@ -53,8 +55,9 @@ export function TopicCategoryPage() {
     };
   }, [slug, lang, activeQuery]);
 
-  const openArticle = async (title: string) => {
+  const openArticle = async (title: string, fallbackThumb?: string | null) => {
     setSelectedTitle(title);
+    setSelectedThumb(fallbackThumb ?? null);
     setArticle(null);
     setArticleLoading(true);
     try {
@@ -79,30 +82,30 @@ export function TopicCategoryPage() {
           <div className="space-y-2">
             <Link
               to="/categories"
-              className="font-mono text-xs uppercase tracking-[0.14em] text-sky-300 hover:text-white inline-flex items-center gap-1"
+              className="font-mono text-xs uppercase tracking-[0.14em] text-[#1D4ED8] hover:text-[#0B1020] inline-flex items-center gap-1"
             >
               {extra.navCategories} / {extra.topics[slug]}
             </Link>
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-white tracking-tight">
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0B1020] tracking-tight">
               {extra.topics[slug]}
             </h1>
-            <p className="text-xs text-slate-400">{extra.liveTopicSource}</p>
+            <p className="text-xs text-slate-500">{extra.liveTopicSource}</p>
           </div>
 
           <form onSubmit={handleSubmit} className="flex items-center gap-2 glass-input rounded-2xl p-1.5 w-full md:w-96">
             <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-500 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={extra.topicSearchPlaceholder}
-                className="w-full h-9 ps-9 pe-2 bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
+                className="w-full h-9 ps-9 pe-2 bg-transparent text-sm text-[#0B1020] placeholder:text-slate-500 focus:outline-none"
               />
             </div>
             <button
               type="submit"
-              className="glass-btn-primary px-4 h-9 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              className="glass-button-primary px-4 h-9 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               {t.search}
             </button>
@@ -118,7 +121,7 @@ export function TopicCategoryPage() {
               className={`px-3.5 py-1.5 rounded-2xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
                 itemSlug === slug
                   ? 'bg-white text-[#0B1220] border-white'
-                  : 'bg-white/5 text-slate-300 border-white/12 hover:bg-white/10'
+                  : 'bg-slate-900/[0.05] text-slate-600 border-slate-200/85 hover:bg-slate-900/[0.05]'
               }`}
             >
               {extra.topics[itemSlug]}
@@ -130,11 +133,11 @@ export function TopicCategoryPage() {
       {loading && <SearchLoadingScreen query={activeQuery || extra.topics[slug]} />}
 
       {!loading && items.length === 0 && (
-        <div className="glass-panel rounded-3xl p-12 text-center text-sm text-slate-300 space-y-3">
+        <div className="glass-panel rounded-3xl p-12 text-center text-sm text-slate-600 space-y-3">
           <p>{extra.noTopicResults}</p>
           <Link
             to={`/research?q=${encodeURIComponent(activeQuery || extra.topics[slug])}`}
-            className="glass-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-semibold"
+            className="glass-button-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-semibold"
           >
             <Sparkles className="w-3.5 h-3.5" />
             {t.navResearch}
@@ -147,21 +150,32 @@ export function TopicCategoryPage() {
           {items.map((hit) => (
             <article
               key={`${hit.lang}-${hit.title}`}
-              className="glass-card rounded-3xl p-5 flex flex-col justify-between gap-4"
+              className="group glass-card rounded-3xl overflow-hidden flex flex-col justify-between"
             >
-              <div className="space-y-2">
-                <h2 className="font-display text-lg font-semibold text-white leading-snug">
-                  {hit.title}
-                </h2>
-                <p className="text-xs text-slate-300/90 leading-relaxed line-clamp-3">
-                  {hit.snippet}
-                </p>
+              <div>
+                <div className="aspect-[16/10] w-full overflow-hidden bg-white/75 border-b border-slate-200/85">
+                  <EntityImage
+                    src={hit.thumbnailUrl}
+                    kind="monument"
+                    alt={hit.title}
+                    seed={`topic-${slug}-${hit.lang}-${hit.title}`}
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                  />
+                </div>
+                <div className="p-5 pb-3 space-y-2">
+                  <h2 className="font-display text-lg font-semibold text-[#0B1020] leading-snug">
+                    {hit.title}
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
+                    {hit.snippet}
+                  </p>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+              <div className="flex flex-wrap items-center gap-2 mx-5 mb-5 pt-3 border-t border-slate-200/85">
                 <button
                   type="button"
-                  onClick={() => void openArticle(hit.title)}
-                  className="glass-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+                  onClick={() => void openArticle(hit.title, hit.thumbnailUrl)}
+                  className="glass-button-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
                 >
                   <BookOpen className="w-3.5 h-3.5" />
                   {extra.readArticle}
@@ -170,14 +184,14 @@ export function TopicCategoryPage() {
                   href={hit.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="glass-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium"
+                  className="glass-button inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   {extra.openWikipedia}
                 </a>
                 <Link
                   to={`/research?q=${encodeURIComponent(hit.title)}`}
-                  className="ms-auto text-xs text-sky-300 hover:text-white inline-flex items-center gap-1"
+                  className="ms-auto text-xs text-[#1D4ED8] hover:text-[#0B1020] inline-flex items-center gap-1"
                 >
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
@@ -189,7 +203,7 @@ export function TopicCategoryPage() {
 
       {selectedTitle && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-white/85 backdrop-blur-md p-4"
           onClick={() => setSelectedTitle(null)}
         >
           <div
@@ -197,27 +211,29 @@ export function TopicCategoryPage() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
-              <h2 className="font-display text-2xl font-semibold text-white">{selectedTitle}</h2>
+              <h2 className="font-display text-2xl font-semibold text-[#0B1020]">{selectedTitle}</h2>
               <button
                 type="button"
                 onClick={() => setSelectedTitle(null)}
-                className="p-2 rounded-xl bg-white/8 hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer"
+                className="p-2 rounded-xl bg-slate-900/[0.05] hover:bg-slate-900/[0.05] text-slate-600 hover:text-[#0B1020] cursor-pointer"
                 aria-label="Close"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {articleLoading && <p className="text-sm text-slate-400 py-8 text-center">{t.searching}</p>}
+            {articleLoading && <p className="text-sm text-slate-500 py-8 text-center">{t.searching}</p>}
             {!articleLoading && article && (
               <div className="space-y-4">
-                {article.thumbnailUrl && (
-                  <img
-                    src={article.thumbnailUrl}
+                <div className="w-full max-h-72 aspect-[16/9] overflow-hidden rounded-2xl border border-slate-200/85 bg-white/75">
+                  <EntityImage
+                    src={article.thumbnailUrl ?? selectedThumb}
+                    kind="monument"
                     alt={article.title}
-                    className="w-full max-h-72 object-cover rounded-2xl border border-white/10"
+                    seed={`mtopic-${slug}-${article.title}`}
+                    className="w-full h-full object-cover"
                   />
-                )}
-                <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line">
+                </div>
+                <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">
                   {article.extract}
                 </p>
                 {article.url && (
@@ -225,7 +241,7 @@ export function TopicCategoryPage() {
                     href={article.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="glass-btn-primary inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-semibold"
+                    className="glass-button-primary inline-flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-semibold"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     {extra.openWikipedia}

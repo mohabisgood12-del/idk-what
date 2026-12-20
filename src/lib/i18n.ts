@@ -35,6 +35,32 @@ export const LANGUAGE_META: Record<Language, LanguageMeta> = {
   th: { code: 'th', nativeName: 'ไทย', englishName: 'Thai', flag: '🇹🇭', dir: 'ltr', locale: 'th-TH' },
   he: { code: 'he', nativeName: 'עברית', englishName: 'Hebrew', flag: '🇮🇱', dir: 'rtl', locale: 'he-IL' },
   ur: { code: 'ur', nativeName: 'اردو', englishName: 'Urdu', flag: '🇵🇰', dir: 'rtl', locale: 'ur-PK' },
+  bn: { code: 'bn', nativeName: 'বাংলা', englishName: 'Bengali', flag: '🇧🇩', dir: 'ltr', locale: 'bn-BD' },
+  pa: { code: 'pa', nativeName: 'ਪੰਜਾਬੀ', englishName: 'Punjabi', flag: '🇮🇳', dir: 'ltr', locale: 'pa-IN' },
+  ta: { code: 'ta', nativeName: 'தமிழ்', englishName: 'Tamil', flag: '🇮🇳', dir: 'ltr', locale: 'ta-IN' },
+  te: { code: 'te', nativeName: 'తెలుగు', englishName: 'Telugu', flag: '🇮🇳', dir: 'ltr', locale: 'te-IN' },
+  mr: { code: 'mr', nativeName: 'मराठी', englishName: 'Marathi', flag: '🇮🇳', dir: 'ltr', locale: 'mr-IN' },
+  gu: { code: 'gu', nativeName: 'ગુજરાતી', englishName: 'Gujarati', flag: '🇮🇳', dir: 'ltr', locale: 'gu-IN' },
+  kn: { code: 'kn', nativeName: 'ಕನ್ನಡ', englishName: 'Kannada', flag: '🇮🇳', dir: 'ltr', locale: 'kn-IN' },
+  ml: { code: 'ml', nativeName: 'മലയാളം', englishName: 'Malayalam', flag: '🇮🇳', dir: 'ltr', locale: 'ml-IN' },
+  sw: { code: 'sw', nativeName: 'Kiswahili', englishName: 'Swahili', flag: '🇰🇪', dir: 'ltr', locale: 'sw-KE' },
+  am: { code: 'am', nativeName: 'አማርኛ', englishName: 'Amharic', flag: '🇪🇹', dir: 'ltr', locale: 'am-ET' },
+  yo: { code: 'yo', nativeName: 'Yorùbá', englishName: 'Yoruba', flag: '🇳🇬', dir: 'ltr', locale: 'yo-NG' },
+  ha: { code: 'ha', nativeName: 'Hausa', englishName: 'Hausa', flag: '🇳🇬', dir: 'ltr', locale: 'ha-NG' },
+  af: { code: 'af', nativeName: 'Afrikaans', englishName: 'Afrikaans', flag: '🇿🇦', dir: 'ltr', locale: 'af-ZA' },
+  ms: { code: 'ms', nativeName: 'Bahasa Melayu', englishName: 'Malay', flag: '🇲🇾', dir: 'ltr', locale: 'ms-MY' },
+  tl: { code: 'tl', nativeName: 'Filipino', englishName: 'Tagalog', flag: '🇵🇭', dir: 'ltr', locale: 'tl-PH' },
+  ro: { code: 'ro', nativeName: 'Română', englishName: 'Romanian', flag: '🇷🇴', dir: 'ltr', locale: 'ro-RO' },
+  cs: { code: 'cs', nativeName: 'Čeština', englishName: 'Czech', flag: '🇨🇿', dir: 'ltr', locale: 'cs-CZ' },
+  hu: { code: 'hu', nativeName: 'Magyar', englishName: 'Hungarian', flag: '🇭🇺', dir: 'ltr', locale: 'hu-HU' },
+  sk: { code: 'sk', nativeName: 'Slovenčina', englishName: 'Slovak', flag: '🇸🇰', dir: 'ltr', locale: 'sk-SK' },
+  bg: { code: 'bg', nativeName: 'Български', englishName: 'Bulgarian', flag: '🇧🇬', dir: 'ltr', locale: 'bg-BG' },
+  sr: { code: 'sr', nativeName: 'Српски', englishName: 'Serbian', flag: '🇷🇸', dir: 'ltr', locale: 'sr-RS' },
+  hr: { code: 'hr', nativeName: 'Hrvatski', englishName: 'Croatian', flag: '🇭🇷', dir: 'ltr', locale: 'hr-HR' },
+  da: { code: 'da', nativeName: 'Dansk', englishName: 'Danish', flag: '🇩🇰', dir: 'ltr', locale: 'da-DK' },
+  no: { code: 'no', nativeName: 'Norsk', englishName: 'Norwegian', flag: '🇳🇴', dir: 'ltr', locale: 'nb-NO' },
+  fi: { code: 'fi', nativeName: 'Suomi', englishName: 'Finnish', flag: '🇫🇮', dir: 'ltr', locale: 'fi-FI' },
+  ca: { code: 'ca', nativeName: 'Català', englishName: 'Catalan', flag: '🇪🇸', dir: 'ltr', locale: 'ca-ES' },
 };
 
 export const LANGUAGE_LIST: LanguageMeta[] = LANGUAGES.map((code) => LANGUAGE_META[code]);
@@ -183,8 +209,7 @@ export interface UICopy {
   civilizations: string;
 }
 
-export const UI_COPY: Record<Language, UICopy> = {
-  en: {
+const BASE_EN: UICopy = {
     dir: 'ltr',
     brandSubtitle: 'Global Historical Atlas',
     navAtlas: 'Atlas',
@@ -244,7 +269,7 @@ export const UI_COPY: Record<Language, UICopy> = {
     askButton: 'Ask archive',
     researchKicker: 'Unified Research Engine · Local Archive + Live Wikipedia',
     researchTitle: 'Search anything across history & the world.',
-    researchDeck: 'Simultaneously searches 15,000+ historical figures, 218 civilizations, 145,000+ districts, 72 monuments, 150 cameras, and live Wikipedia articles with automatic fallback.',
+    researchDeck: 'Simultaneously searches 15,000+ historical figures, 218 civilizations, 145,000+ districts, 120 monuments, 150 cameras, and live Wikipedia articles with automatic fallback.',
     researchPlaceholder: 'Type any person, city, empire, event, science topic, or monument…',
     search: 'Search',
     searching: 'Searching…',
@@ -309,7 +334,10 @@ export const UI_COPY: Record<Language, UICopy> = {
     cameras: 'cameras',
     figures: 'historical figures',
     civilizations: 'civilizations',
-  },
+};
+
+export const UI_COPY: Record<Language, UICopy> = {
+  en: BASE_EN,
   tr: {
     dir: 'ltr',
     brandSubtitle: 'Küresel Tarih Atlası',
@@ -370,7 +398,7 @@ export const UI_COPY: Record<Language, UICopy> = {
     askButton: 'Arşive sor',
     researchKicker: 'Birleşik Araştırma Merkezi · Yerel Arşiv + Canlı Wikipedia',
     researchTitle: 'Ne ararsan hepsi tek ekranda.',
-    researchDeck: '15.000+ tarihi figür, 218 medeniyet, 145.000+ ilçe, 72 anıt, 150 kamera ve canlı Wikipedia makalelerini aynı anda paralel tarar.',
+    researchDeck: '15.000+ tarihi figür, 218 medeniyet, 145.000+ ilçe, 120 anıt, 150 kamera ve canlı Wikipedia makalelerini aynı anda paralel tarar.',
     researchPlaceholder: 'Kişi, şehir, medeniyet, savaş, bilim konusu veya anıt yazın…',
     search: 'Araştır',
     searching: 'Aranıyor…',
@@ -496,7 +524,7 @@ export const UI_COPY: Record<Language, UICopy> = {
     askButton: 'اسأل الأرشيف',
     researchKicker: 'محرك البحث الموحد · الأرشيف المحلي + ويكيبيديا',
     researchTitle: 'ابحث في كل شيء عبر التاريخ والعالم.',
-    researchDeck: 'يبحث في أكثر من 15,000 شخصية، و218 حضارة، و145,000 منطقة، و72 معلماً، و150 كاميرا، ومقالات ويكيبيديا المباشرة.',
+    researchDeck: 'يبحث في أكثر من 15,000 شخصية، و218 حضارة، و145,000 منطقة، و120 معلماً، و150 كاميرا، ومقالات ويكيبيديا المباشرة.',
     researchPlaceholder: 'اكتب اسماً أو مدينة أو حضارة أو حدثاً أو معلماً…',
     search: 'بحث',
     searching: 'جارٍ البحث…',
@@ -3208,6 +3236,32 @@ export const UI_COPY: Record<Language, UICopy> = {
     figures: 'تاریخی شخصیات',
     civilizations: 'تہذیبیں',
   },
+  bn: { ...BASE_EN, brandSubtitle: 'বিশ্ব ঐতিহ্য ও ইতিহাস অ্যাটলাস', language: 'ভাষা' },
+  pa: { ...BASE_EN, brandSubtitle: 'ਵਿਸ਼ਵ ਵਿਰਾਸਤ ਅਤੇ ਇਤਿਹਾਸ ਐਟਲਸ', language: 'ਭਾਸ਼ਾ' },
+  ta: { ...BASE_EN, brandSubtitle: 'உலக மரபு மற்றும் வரலாற்று வரைபடம்', language: 'மொழி' },
+  te: { ...BASE_EN, brandSubtitle: 'ప్రపంచ వారసత్వం & చరిత్ర అట్లాస్', language: 'భాష' },
+  mr: { ...BASE_EN, brandSubtitle: 'जागतिक वारसा आणि इतिहास अ‍ॅटलस', language: 'भाषा' },
+  gu: { ...BASE_EN, brandSubtitle: 'વિશ્વ વારસો અને ઇતિહાસ એટલાસ', language: 'ભાષા' },
+  kn: { ...BASE_EN, brandSubtitle: 'ವಿಶ್ವ ಪರಂಪರೆ ಮತ್ತು ಇತಿಹಾಸ ಅಟ್ಲಾಸ್', language: 'ಭಾಷೆ' },
+  ml: { ...BASE_EN, brandSubtitle: 'ലോക പൈതൃകവും ചരിത്ര അറ്റ്ലസും', language: 'ഭാഷ' },
+  sw: { ...BASE_EN, brandSubtitle: 'Atlasi ya Urithi na Historia ya Dunia', language: 'Lugha' },
+  am: { ...BASE_EN, brandSubtitle: 'የዓለም ቅርስ እና ታሪክ አትላስ', language: 'ቋንቋ' },
+  yo: { ...BASE_EN, brandSubtitle: 'Àtìlààsì Ìtàn àti Ohun Ìní Àgbáyé', language: 'Èdè' },
+  ha: { ...BASE_EN, brandSubtitle: 'Taswirar Tarihi da Gado ta Duniya', language: 'Harshe' },
+  af: { ...BASE_EN, brandSubtitle: 'Wêreld-erfenis en Geskiedenisatlas', language: 'Taal' },
+  ms: { ...BASE_EN, brandSubtitle: 'Atlas Warisan & Sejarah Dunia', language: 'Bahasa' },
+  tl: { ...BASE_EN, brandSubtitle: 'Pandaigdigang Atlas ng Pamana at Kasaysayan', language: 'Wika' },
+  ro: { ...BASE_EN, brandSubtitle: 'Atlasul Patrimoniului și Istoriei Mondiale', language: 'Limbă' },
+  cs: { ...BASE_EN, brandSubtitle: 'Světový atlas dědictví a historie', language: 'Jazyk' },
+  hu: { ...BASE_EN, brandSubtitle: 'Világörökségi és Történelmi Atlasz', language: 'Nyelv' },
+  sk: { ...BASE_EN, brandSubtitle: 'Svetový atlas dedičstva a histórie', language: 'Jazyk' },
+  bg: { ...BASE_EN, brandSubtitle: 'Световен атлас на наследството и историята', language: 'Език' },
+  sr: { ...BASE_EN, brandSubtitle: 'Светски атлас наслеђа и историје', language: 'Језик' },
+  hr: { ...BASE_EN, brandSubtitle: 'Svjetski atlas baštine i povijesti', language: 'Jezik' },
+  da: { ...BASE_EN, brandSubtitle: 'Verdensatlas over kulturarv og historie', language: 'Sprog' },
+  no: { ...BASE_EN, brandSubtitle: 'Verdensatlas for kulturarv og historie', language: 'Språk' },
+  fi: { ...BASE_EN, brandSubtitle: 'Maailmanperinnön ja historian atlas', language: 'Kieli' },
+  ca: { ...BASE_EN, brandSubtitle: 'Atles mundial del patrimoni i la història', language: 'Idioma' },
 };
 
 export function formatCategoryLabel(slug: string, lang: Language = 'en'): string {

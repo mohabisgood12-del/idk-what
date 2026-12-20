@@ -1,157 +1,87 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Camera, Clock, Compass, Globe2, Hourglass, Landmark, Layers, Loader2, LocateFixed, MapPin, Newspaper, Orbit, Search, Sparkles, Users } from 'lucide-react';
-import type { LocationSummaryDTO } from '../../shared/contracts.ts';
 import {
-  api,
-  type ChronosCivilizationDTO,
-  type ChronosFigureDTO,
-  type GlobalCityDTO,
-} from '../lib/api.ts';
+  ArrowRight,
+  AudioWaveform,
+  Gamepad2,
+  GraduationCap,
+  Landmark,
+  Route,
+  ScrollText,
+  Search,
+  Smartphone,
+  Sparkles,
+  Users,
+} from 'lucide-react';
+import { PhotorealisticFilmstrip } from '../components/PhotorealisticFilmstrip.tsx';
+import { PhotorealisticOrbit3D } from '../components/PhotorealisticOrbit3D.tsx';
+import { ExplodedStructure3D } from '../components/ExplodedStructure3D.tsx';
+import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
+import { AnimatedCounter, RevealOnScroll, TiltGlassCard } from '../components/MotionPrimitives.tsx';
+import { WEBSITE_CATEGORY_LABELS, type WebsiteCategory } from '../data/websitesCatalog.ts';
+import { EXPLODED_STRUCTURES } from '../data/structuresData.ts';
+import { PHOTOREALISTIC_MONUMENTS } from '../data/photorealisticMonuments.ts';
+import { EntityImage } from '../lib/domainArt.ts';
+import { api } from '../lib/api.ts';
 import { useApp } from '../context/AuthContext.tsx';
-import { UI_COPY, formatCategoryLabel, formatNumber, formatRegionLabel, formatYear } from '../lib/i18n.ts';
-import { EXTRA_COPY } from '../lib/extraCopy.ts';
-import { QUICK_JUMP_CITIES } from '../lib/i18nData.ts';
-import { ArchivalPlate } from '../components/ArchivalPlate.tsx';
-import { MiniGlobe3D } from '../components/MiniGlobe3D.tsx';
 
-function getMacroRegion(region: string, country: string): string {
-  if (country === 'Türkiye' || country === 'Turkey') return 'Türkiye';
-  return region;
-}
+const CATEGORY_ICONS: Record<WebsiteCategory, React.FC<{ className?: string }>> = {
+  architecture: Landmark,
+  scholars: Users,
+  pigments: Sparkles,
+  scripts: ScrollText,
+  trade: Route,
+  'acoustics-skies': AudioWaveform,
+};
+
+const CATEGORY_ART_KIND: Record<WebsiteCategory, 'monument' | 'figure' | 'civilization' | 'district'> = {
+  architecture: 'monument',
+  scholars: 'figure',
+  pigments: 'monument',
+  scripts: 'civilization',
+  trade: 'district',
+  'acoustics-skies': 'monument',
+};
 
 export function HomeAtlasPage() {
   const { lang } = useApp();
-  const t = UI_COPY[lang];
-  const extra = EXTRA_COPY[lang];
+  const isTr = lang === 'tr';
   const navigate = useNavigate();
+  const [search, setSearch] = useState('');
+  const [topicPhotos, setTopicPhotos] = useState<string[]>([]);
+  const [activeStructId, setActiveStructId] = useState(EXPLODED_STRUCTURES[0].id);
 
-  const [locations, setLocations] = useState<LocationSummaryDTO[]>([]);
-  const [stats, setStats] = useState<{ locations: number; authorizedCameras: number; arStudies: number } | null>(null);
-  const [worldDirStats, setWorldDirStats] = useState<{ countries: number; states: number; cities: number }>({
-    countries: 250,
-    states: 4963,
-    cities: 145884,
-  });
-  const [archiveStats, setArchiveStats] = useState<{ figures: number; civilizations: number }>({
-    figures: 15000,
-    civilizations: 2338,
-  });
-  const [searchQuery, setSearchQuery] = useState('');
-  const [cityMatches, setCityMatches] = useState<GlobalCityDTO[]>([]);
-  const [figureMatches, setFigureMatches] = useState<ChronosFigureDTO[]>([]);
-  const [civMatches, setCivMatches] = useState<ChronosCivilizationDTO[]>([]);
-  const [dropdownLoading, setDropdownLoading] = useState(false);
-  const [showDropdown, setShowDropdown] = useState(false);
-  const [macroRegion, setMacroRegion] = useState('');
-  const [category, setCategory] = useState('');
-  const [loading, setLoading] = useState(true);
-
+  // Resolve 6 completely UNIQUE real atlas photographs strictly deduplicated from the 6 hero monuments
   useEffect(() => {
-    const q = searchQuery.trim();
-    if (q.length < 2) {
-      setCityMatches([]);
-      setFigureMatches([]);
-      setCivMatches([]);
-      setDropdownLoading(false);
-      return;
-    }
     let alive = true;
-    setDropdownLoading(true);
-    const timer = window.setTimeout(() => {
-      Promise.all([
-        api.chronosFigures({ q, limit: 4 }).catch(() => ({ items: [] as ChronosFigureDTO[] })),
-        api.chronosCivilizations({ q, limit: 3 }).catch(() => ({ items: [] as ChronosCivilizationDTO[] })),
-        api.worldCities({ q, limit: 5 }).catch(() => ({ items: [] as GlobalCityDTO[] })),
-      ])
-        .then(([figRes, civRes, cityRes]) => {
-          if (!alive) return;
-          setFigureMatches(figRes.items);
-          setCivMatches(civRes.items);
-          setCityMatches(cityRes.items);
-        })
-        .finally(() => {
-          if (alive) setDropdownLoading(false);
-        });
-    }, 180);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [searchQuery]);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    Promise.all([api.listLocations({ lang }), api.health(), api.worldStats(), api.chronosSummary().catch(() => null)])
-      .then(([locRes, healthRes, dirRes, arcRes]) => {
-        if (!active) return;
-        setLocations(locRes.items);
-        setStats({
-          locations: healthRes.locations,
-          authorizedCameras: healthRes.authorizedCameras,
-          arStudies: healthRes.arStudies,
-        });
-        setWorldDirStats({
-          countries: dirRes.countries,
-          states: dirRes.states,
-          cities: dirRes.cities,
-        });
-        if (arcRes) {
-          setArchiveStats({
-            figures: arcRes.figures,
-            civilizations: arcRes.civilizations,
-          });
+    const heroIds = new Set(PHOTOREALISTIC_MONUMENTS.map((m) => m.slug));
+    api
+      .listLocations({ lang })
+      .then((res) => {
+        if (!alive) return;
+        const used = new Set<string>();
+        const uniquePhotos: string[] = [];
+        for (const loc of res.items ?? []) {
+          if (heroIds.has(loc.slug)) continue;
+          const url = loc.thumbnailUrl;
+          if (!url || used.has(url) || url.toLowerCase().includes('.svg')) continue;
+          used.add(url);
+          uniquePhotos.push(url);
+          if (uniquePhotos.length >= 6) break;
         }
+        setTopicPhotos(uniquePhotos);
       })
-      .finally(() => {
-        if (active) setLoading(false);
+      .catch(() => {
+        if (alive) setTopicPhotos([]);
       });
     return () => {
-      active = false;
+      alive = false;
     };
   }, [lang]);
 
-  const regions = useMemo(
-    () => [...new Set(locations.map((l) => getMacroRegion(l.region, l.country)))].sort(),
-    [locations],
-  );
-  const categories = useMemo(() => [...new Set(locations.map((l) => l.category))].sort(), [locations]);
-
-  const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return locations.filter((l) => {
-      if (macroRegion && getMacroRegion(l.region, l.country) !== macroRegion) return false;
-      if (category && l.category !== category) return false;
-      if (q) {
-        const hay = `${l.localizedName} ${l.officialName} ${l.city} ${l.country} ${l.periodLabel} ${l.altNames.join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [locations, macroRegion, category, searchQuery]);
-
-  const featuredWorld = useMemo(
-    () => locations.filter((l) => Boolean(l.thumbnailUrl)),
-    [locations],
-  );
-
-  const monumentMatches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (q.length < 2) return [];
-    return locations
-      .filter((l) =>
-        `${l.localizedName} ${l.officialName} ${l.city} ${l.country} ${l.altNames.join(' ')}`
-          .toLowerCase()
-          .includes(q),
-      )
-      .slice(0, 4);
-  }, [locations, searchQuery]);
-
-  const handleGlobalJump = (e: React.FormEvent) => {
+  const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const q = searchQuery.trim();
-    setShowDropdown(false);
+    const q = search.trim();
     if (q.length >= 2) {
       navigate(`/research?q=${encodeURIComponent(q)}`);
     } else {
@@ -159,557 +89,267 @@ export function HomeAtlasPage() {
     }
   };
 
+  const askGuide = (prompt: string) => {
+    navigate(`/assistant?q=${encodeURIComponent(prompt)}`);
+  };
+
+  const categories = Object.keys(WEBSITE_CATEGORY_LABELS) as WebsiteCategory[];
+  const activeStruct =
+    EXPLODED_STRUCTURES.find((s) => s.id === activeStructId) ?? EXPLODED_STRUCTURES[0];
+
   return (
-    <div className="space-y-12 pt-4">
-      {/* Serious Frosted Glass Hero */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="glass-panel rounded-[2rem] px-6 sm:px-10 py-10 sm:py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <p className="font-mono text-xs uppercase tracking-[0.16em] text-sky-300">
-              {t.heroKicker}
+    <div className="max-w-[1440px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-10 space-y-12 sm:space-y-20">
+      {/* 1. Full-Bleed Auto-Playing Photorealistic Monument Filmstrip */}
+      <PhotorealisticFilmstrip onSurprise={askGuide} />
+
+      {/* 2. Search & Key Atlas Metrics Strip */}
+      <RevealOnScroll className="space-y-8">
+        <form
+          onSubmit={handleSearch}
+          className="max-w-3xl mx-auto glass-panel rounded-full p-2 flex items-center gap-2 shadow-[0_20px_56px_rgba(15,23,42,0.08)]"
+        >
+          <Search className="w-5 h-5 text-slate-400 ml-4 shrink-0" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={
+              isTr
+                ? 'Anıt, şehir, uygarlık veya tarihî şahsiyet ara...'
+                : 'Search monuments, cities, civilizations, or historical figures...'
+            }
+            className="flex-1 h-11 bg-transparent text-sm sm:text-base text-[#0B1020] dark:text-white placeholder:text-slate-400 focus:outline-none px-2"
+          />
+          <button
+            type="submit"
+            className="h-11 px-6 rounded-full bg-[#0B1020] dark:bg-blue-600 text-white text-sm font-semibold hover:bg-[#1D4ED8] transition-colors cursor-pointer shrink-0"
+          >
+            {isTr ? 'Ara' : 'Search'}
+          </button>
+        </form>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            { label: isTr ? 'Ülke ve Bölge' : 'Countries & Territories', value: 250, suffix: '' },
+            { label: isTr ? 'Eyalet ve İl' : 'Provinces & States', value: 4963, suffix: '' },
+            { label: isTr ? 'Tarihî Şahsiyet' : 'Historical Figures', value: 15000, suffix: '+' },
+            { label: isTr ? 'Canlı Anıt Kaydı' : 'Curated Monuments', value: 120, suffix: '' },
+          ].map((stat) => (
+            <div key={stat.label} className="glass-card rounded-[24px] p-6 text-center">
+              <div className="font-display text-3xl sm:text-4xl font-extrabold text-[#0B1020] dark:text-white">
+                <AnimatedCounter value={stat.value} suffix={stat.suffix} />
+              </div>
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1.5">{stat.label}</p>
+            </div>
+          ))}
+        </div>
+      </RevealOnScroll>
+
+      {/* 3. Autonomous Photorealistic 3D Camera Orbit Stage */}
+      <RevealOnScroll>
+        <PhotorealisticOrbit3D compact onAskAI={askGuide} />
+      </RevealOnScroll>
+
+      {/* 4. Interactive Auto-Playing 3D Exploded View */}
+      <RevealOnScroll className="space-y-5">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-[#1D4ED8] dark:text-sky-400 mb-1.5">
+              {isTr ? 'Patlatılmış 3B Yapı Laboratuvarı' : 'Exploded Architectural View'}
             </p>
-
-            <h1 className="font-display text-[clamp(2.2rem,4.4vw,3.7rem)] font-semibold leading-[1.08] tracking-tight text-white">
-              {t.heroTitle}
-            </h1>
-
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-              {`${formatNumber(worldDirStats.countries, lang)} ${t.countries}, ${formatNumber(worldDirStats.states, lang)} ${t.states}, ${formatNumber(worldDirStats.cities, lang)} ${t.districts} · ${stats?.locations ?? 72} ${t.monuments}, ${stats?.authorizedCameras ?? 150} ${t.cameras}, ${formatNumber(archiveStats.figures, lang)}+ ${t.figures}, ${formatNumber(archiveStats.civilizations, lang)} ${t.civilizations}.`}
-            </p>
-
-            <div className="relative max-w-xl">
-              <form
-                onSubmit={handleGlobalJump}
-                className="flex items-center gap-2 glass-input rounded-3xl p-1.5"
-              >
-                <div className="relative flex-1 min-w-0">
-                  <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onFocus={() => setShowDropdown(true)}
-                    onBlur={() => window.setTimeout(() => setShowDropdown(false), 180)}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      setShowDropdown(true);
-                    }}
-                    placeholder={t.searchPlaceholder}
-                    className="w-full h-10 ps-10 pe-3 bg-transparent text-sm text-white placeholder:text-slate-400 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="glass-btn-primary px-5 h-10 text-xs font-semibold rounded-2xl cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {t.search}
-                </button>
-              </form>
-
-              {showDropdown && searchQuery.trim().length >= 2 && (
-                <div className="absolute z-30 start-0 end-0 mt-2 glass-nav rounded-3xl p-2 shadow-2xl max-h-96 overflow-y-auto space-y-1">
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setShowDropdown(false);
-                      navigate(`/research?q=${encodeURIComponent(searchQuery.trim())}`);
-                    }}
-                    className="w-full text-start px-3 py-2.5 rounded-2xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/25 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                  >
-                    <span className="text-xs font-semibold text-sky-200 inline-flex items-center gap-2 truncate">
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      {`${t.navResearch}: “${searchQuery.trim()}”`}
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-                  </button>
-
-                  {dropdownLoading && (
-                    <div className="px-3 py-2.5 text-xs text-slate-300 flex items-center gap-2">
-                      <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin shrink-0" />
-                      <span>{t.searching}</span>
-                    </div>
-                  )}
-
-                  {figureMatches.length > 0 && (
-                    <>
-                      <div className="px-3 pt-1.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-amber-300 flex items-center justify-between">
-                        <span>{`${t.figures} (${figureMatches.length})`}</span>
-                      </div>
-                      {figureMatches.map((fig) => (
-                        <button
-                          key={fig.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setShowDropdown(false);
-                            navigate(`/research?q=${encodeURIComponent(fig.name)}`);
-                          }}
-                          className="w-full text-start px-3 py-2 rounded-2xl hover:bg-white/10 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <span className="text-xs font-medium text-white truncate inline-flex items-center gap-2 min-w-0">
-                            <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                            <span className="truncate">{fig.name}</span>
-                            <span className="text-slate-400 font-normal truncate">· {fig.role}</span>
-                          </span>
-                          <span className="text-[10px] font-mono text-slate-300 shrink-0 tabular-nums">
-                            {formatYear(fig.birthYear, lang)}
-                          </span>
-                        </button>
-                      ))}
-                    </>
-                  )}
-
-                  {civMatches.length > 0 && (
-                    <>
-                      <div className="px-3 pt-1.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-emerald-300">
-                        {`${t.civilizations} (${civMatches.length})`}
-                      </div>
-                      {civMatches.map((civ) => (
-                        <button
-                          key={civ.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setShowDropdown(false);
-                            navigate(`/research?q=${encodeURIComponent(civ.name)}`);
-                          }}
-                          className="w-full text-start px-3 py-2 rounded-2xl hover:bg-white/10 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <span className="text-xs font-medium text-white truncate inline-flex items-center gap-2 min-w-0">
-                            <Landmark className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                            <span className="truncate">{civ.name}</span>
-                          </span>
-                          <span className="text-[10px] font-mono text-slate-300 shrink-0 tabular-nums">
-                            {formatYear(civ.startYear, lang)}
-                          </span>
-                        </button>
-                      ))}
-                    </>
-                  )}
-
-                  {monumentMatches.length > 0 && (
-                    <>
-                      <div className="px-3 pt-1.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-teal-300">
-                        {`${t.monuments} (${monumentMatches.length})`}
-                      </div>
-                      {monumentMatches.map((loc) => (
-                        <button
-                          key={loc.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setShowDropdown(false);
-                            navigate(`/locations/${loc.slug}`);
-                          }}
-                          className="w-full text-start px-3 py-2 rounded-2xl hover:bg-white/10 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <span className="text-xs font-medium text-white truncate inline-flex items-center gap-2 min-w-0">
-                            <Compass className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                            <span className="truncate">{loc.localizedName}</span>
-                            <span className="text-slate-400 font-normal truncate">· {loc.city}</span>
-                          </span>
-                          <span className="text-[10px] font-mono text-slate-300 shrink-0 tabular-nums">
-                            {loc.constructionDateText}
-                          </span>
-                        </button>
-                      ))}
-                    </>
-                  )}
-
-                  {cityMatches.length > 0 && (
-                    <>
-                      <div className="px-3 pt-1.5 pb-1 text-[10px] font-mono uppercase tracking-wider text-sky-300 flex items-center justify-between">
-                        <span>{`${t.districts} (${cityMatches.length})`}</span>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setShowDropdown(false);
-                            navigate(`/scan?q=${encodeURIComponent(searchQuery.trim())}`);
-                          }}
-                          className="text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          {t.allArrow}
-                        </button>
-                      </div>
-                      {cityMatches.map((city) => (
-                        <button
-                          key={city.id}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setShowDropdown(false);
-                            navigate(`/places/${encodeURIComponent(city.id)}`);
-                          }}
-                          className="w-full text-start px-3 py-2 rounded-2xl hover:bg-white/10 transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <span className="text-xs font-medium text-white truncate">
-                            {city.countryFlag ? `${city.countryFlag} ` : ''}
-                            {city.name}
-                            <span className="text-slate-400 font-normal">
-                              {' '}· {[city.stateName, city.countryName].filter(Boolean).join(', ')}
-                            </span>
-                          </span>
-                          <span className="text-[10px] font-mono text-sky-300 shrink-0">{formatRegionLabel(city.region, lang)}</span>
-                        </button>
-                      ))}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <Link
-                to="/map"
-                className="glass-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-2xl"
-              >
-                <Compass className="w-4 h-4" />
-                {t.viewMap}
-              </Link>
-              <Link
-                to="/research"
-                className="glass-btn-secondary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-2xl"
-              >
-                <Sparkles className="w-4 h-4 text-sky-300" />
-                {t.navResearch}
-              </Link>
-              <Link
-                to="/scan"
-                className="glass-btn-secondary inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium rounded-2xl"
-              >
-                <LocateFixed className="w-4 h-4 text-sky-300" />
-                {t.navDistricts}
-              </Link>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
-              <span className="text-slate-400">{t.quickJump}:</span>
-              {QUICK_JUMP_CITIES.map((place) => (
-                <button
-                  key={place.query}
-                  type="button"
-                  onClick={() => navigate(`/places/explore?q=${encodeURIComponent(place.query)}`)}
-                  className="px-2.5 py-1 rounded-xl bg-white/6 hover:bg-white/14 border border-white/10 text-slate-200 transition-colors cursor-pointer"
-                >
-                  {place.labels[lang] ?? place.labels.en}
-                </button>
-              ))}
-            </div>
+            <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-[#0B1020] dark:text-white leading-tight">
+              {isTr ? 'Anıtların iç yapısını katman katman keşfedin' : 'See what iconic wonders are built from'}
+            </h2>
           </div>
-
-          <div className="lg:col-span-5 flex flex-col items-center justify-center">
-            <div className="w-full max-w-[400px]">
-              <MiniGlobe3D />
-            </div>
-            <p className="font-mono text-[11px] text-slate-400 tracking-wide">
-              {t.brandSubtitle}
-            </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {EXPLODED_STRUCTURES.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setActiveStructId(s.id)}
+                className={`h-9 px-3.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                  s.id === activeStruct.id
+                    ? 'bg-[#0B1020] dark:bg-sky-400 text-white dark:text-[#060913]'
+                    : 'bg-white/75 dark:bg-white/10 text-[#0B1020] dark:text-white border border-slate-200/80 dark:border-white/15 hover:bg-white dark:hover:bg-white/20'
+                }`}
+              >
+                {isTr ? s.nameTr : s.nameEn}
+              </button>
+            ))}
           </div>
         </div>
-      </section>
 
-      {/* Glass Telemetry Strip */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Link to="/#collection" className="glass-card rounded-3xl p-5 space-y-1.5">
-          <div className="flex items-center gap-2 text-xs text-slate-400 capitalize">
-            <Compass className="w-4 h-4 text-sky-300" />
-            {t.monuments}
+        <ExplodedStructure3D compact structure={activeStruct} />
+      </RevealOnScroll>
+
+      {/* 5. Unified Normal Atlas Topic Pages — ZERO duplicate images! */}
+      <RevealOnScroll className="space-y-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold text-[#1D4ED8] dark:text-sky-400 mb-1.5">
+              {isTr ? 'Atlas Konuları' : 'Explore by Subject'}
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-[#0B1020] dark:text-white leading-tight">
+              {isTr ? 'Tarih, mimari ve bilim bir arada' : 'Every discipline as a living page'}
+            </h2>
           </div>
-          <p className="font-mono text-2xl font-medium text-white tabular-nums">
-            {formatNumber(stats?.locations ?? 72, lang)}
-          </p>
-        </Link>
-
-        <Link to="/scan" className="glass-card rounded-3xl p-5 space-y-1.5">
-          <div className="flex items-center gap-2 text-xs text-slate-400 capitalize">
-            <MapPin className="w-4 h-4 text-sky-300" />
-            {t.districts}
-          </div>
-          <p className="font-mono text-2xl font-medium text-white tabular-nums">
-            {formatNumber(worldDirStats.cities, lang)}
-          </p>
-        </Link>
-
-        <Link to="/cameras" className="glass-card rounded-3xl p-5 space-y-1.5">
-          <div className="flex items-center gap-2 text-xs text-slate-400 capitalize">
-            <Camera className="w-4 h-4 text-sky-300" />
-            {t.cameras}
-          </div>
-          <p className="font-mono text-2xl font-medium text-white tabular-nums">
-            {formatNumber(stats?.authorizedCameras ?? 150, lang)}
-          </p>
-        </Link>
-
-        <Link to="/scan" className="glass-card rounded-3xl p-5 space-y-1.5">
-          <div className="flex items-center gap-2 text-xs text-slate-400 capitalize">
-            <Globe2 className="w-4 h-4 text-sky-300" />
-            {t.countries}
-          </div>
-          <p className="font-mono text-2xl font-medium text-white tabular-nums">
-            {formatNumber(worldDirStats.countries, lang)}
-          </p>
-        </Link>
-      </section>
-
-      {/* Explore Modules Grid */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-4">
-        <div className="flex items-end justify-between gap-4">
-          <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-            {t.explore}
-          </h2>
           <Link
-            to="/categories"
-            className="text-xs font-medium text-sky-300 hover:text-white inline-flex items-center gap-1 whitespace-nowrap"
+            to="/topics"
+            className="glass-button h-10 px-5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
           >
-            {extra.navCategories} <ArrowRight className="w-3.5 h-3.5" />
+            <span>{isTr ? 'Tüm Konular' : 'Browse All Topics'}</span>
+            <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
-          {[
-            {
-              to: '/categories',
-              icon: Layers,
-              title: extra.navCategories,
-              meta: '10+',
-              tone: 'text-sky-300',
-            },
-            {
-              to: '/figures',
-              icon: Users,
-              title: t.navFigures,
-              meta: `${formatNumber(archiveStats.figures, lang)}+`,
-              tone: 'text-amber-300',
-            },
-            {
-              to: '/civilizations',
-              icon: Landmark,
-              title: t.navCivilizations,
-              meta: `${formatNumber(archiveStats.civilizations, lang)}`,
-              tone: 'text-emerald-300',
-            },
-            {
-              to: '/provinces',
-              icon: MapPin,
-              title: extra.navProvinces,
-              meta: formatNumber(worldDirStats.states, lang),
-              tone: 'text-cyan-300',
-            },
-            {
-              to: '/eras',
-              icon: Hourglass,
-              title: extra.navEras,
-              meta: formatNumber(6, lang),
-              tone: 'text-violet-300',
-            },
-            {
-              to: '/timeline',
-              icon: Clock,
-              title: t.navTimeline,
-              meta: `3500 ${t.bce} – ${t.present}`,
-              tone: 'text-indigo-300',
-            },
-            {
-              to: '/solar-system',
-              icon: Orbit,
-              title: t.navSolar,
-              meta: '3D',
-              tone: 'text-teal-300',
-            },
-            {
-              to: '/monitor',
-              icon: Newspaper,
-              title: t.navNews,
-              meta: 'RSS',
-              tone: 'text-rose-300',
-            },
-          ].map((item) => {
-            const Icon = item.icon;
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {categories.map((cat, idx) => {
+            const meta = WEBSITE_CATEGORY_LABELS[cat];
+            const Icon = CATEGORY_ICONS[cat];
             return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="group glass-card rounded-3xl p-4 space-y-2.5 flex flex-col justify-between"
-              >
-                <Icon className={`w-5 h-5 ${item.tone}`} />
-                <div>
-                  <p className="font-display text-sm font-semibold text-white group-hover:text-sky-200 transition-colors leading-snug">
-                    {item.title}
-                  </p>
-                  <p className="font-mono text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                    {item.meta}
-                  </p>
-                </div>
+              <Link key={cat} to={`/topics/${cat}`} className="group block h-full">
+                <TiltGlassCard className="h-full overflow-hidden flex flex-col">
+                  <div className="relative h-44 overflow-hidden bg-slate-200 dark:bg-slate-800">
+                    <EntityImage
+                      src={topicPhotos[idx] ?? null}
+                      kind={CATEGORY_ART_KIND[cat]}
+                      alt={isTr ? meta.tr : meta.en}
+                      seed={`home-unique-topic-${cat}-${idx}`}
+                      className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-950/15 to-transparent"
+                    />
+                    <div className="absolute bottom-3.5 left-4 flex items-center gap-2 text-white">
+                      <Icon className="w-4 h-4" />
+                      <span className="font-display text-lg font-bold">
+                        {isTr ? meta.tr : meta.en}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {isTr ? meta.descTr : meta.descEn}
+                    </p>
+                    <div className="text-xs font-semibold text-[#1D4ED8] dark:text-sky-400 inline-flex items-center gap-1.5">
+                      <span>{isTr ? 'Sayfayı Aç' : 'Open Section'}</span>
+                      <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1" />
+                    </div>
+                  </div>
+                </TiltGlassCard>
               </Link>
             );
           })}
         </div>
-      </section>
+      </RevealOnScroll>
 
-      {/* Selected Exhibitions */}
-      {featuredWorld.length > 0 && !searchQuery && !macroRegion && !category && (
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6">
-          <div className="flex items-end justify-between gap-4">
+      {/* 6. Academy, Arcade & Surprise Me */}
+      <RevealOnScroll className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <Link to="/learn" className="group">
+          <TiltGlassCard className="h-full p-7 flex flex-col justify-between gap-6">
+            <div className="w-12 h-12 rounded-2xl bg-[#1D4ED8]/10 dark:bg-sky-500/20 text-[#1D4ED8] dark:text-sky-300 flex items-center justify-center">
+              <GraduationCap className="w-6 h-6" />
+            </div>
             <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                {t.exploreAtlas}
-              </h2>
-              <p className="text-xs text-slate-400 mt-1">
-                {t.heroKicker}
+              <h3 className="font-display text-2xl font-bold text-[#0B1020] dark:text-white">
+                {isTr ? 'Akademi' : 'Academy'}
+              </h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-2">
+                {isTr
+                  ? 'Sesli anlatımlar, bilgi kartları ve yapısal simülasyonlarla adım adım öğrenin.'
+                  : 'Interactive architectural lessons, voice narration, and spaced-repetition flashcards.'}
               </p>
             </div>
+            <span className="text-xs font-semibold text-[#1D4ED8] dark:text-sky-400 inline-flex items-center gap-1">
+              {isTr ? 'Öğrenmeye Başla' : 'Start Learning'} <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </TiltGlassCard>
+        </Link>
+
+        <Link to="/games" className="group">
+          <TiltGlassCard className="h-full p-7 flex flex-col justify-between gap-6">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/12 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center">
+              <Gamepad2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="font-display text-2xl font-bold text-[#0B1020] dark:text-white">
+                {isTr ? 'Oyun Salonu' : 'Arcade'}
+              </h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mt-2">
+                {isTr
+                  ? 'Zaman çizgisi, harita tahmini ve kültür eşleştirme oyunlarıyla XP kazanın.'
+                  : 'Play chronology challenges, pinpoint geography games, and daily history quizzes for XP.'}
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-[#1D4ED8] dark:text-sky-400 inline-flex items-center gap-1">
+              {isTr ? 'Oynamaya Başla' : 'Play Arcade'} <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </TiltGlassCard>
+        </Link>
+
+        <button
+          type="button"
+          onClick={() =>
+            askGuide(
+              isTr
+                ? 'Dünya tarihindeki en şaşırtıcı mimari başarıyı güncel bilgilerle anlat.'
+                : 'Surprise me with an extraordinary architectural breakthrough from world history.',
+            )
+          }
+          className="text-left group cursor-pointer"
+        >
+          <div className="h-full p-7 rounded-[28px] flex flex-col justify-between gap-6 bg-gradient-to-br from-[#111318] to-[#2B251B] text-[#FAF8F4] shadow-[0_18px_46px_rgba(15,23,42,0.18)] transition-transform duration-300 group-hover:-translate-y-1">
+            <div className="w-12 h-12 rounded-2xl bg-white/15 text-[#E2B46A] flex items-center justify-center">
+              <Sparkles className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="font-display text-2xl font-bold text-white">
+                {isTr ? 'Beni Şaşırt' : 'Surprise Me'}
+              </h3>
+              <p className="text-sm text-white/80 leading-relaxed mt-2">
+                {isTr
+                  ? 'Yapay zekâ rehberinden anında beklenmedik bir tarih veya mimari hikâye keşfedin.'
+                  : 'Let our live-grounded AI guide pull a fascinating mystery, story, or breakthrough right now.'}
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-[#E2B46A] inline-flex items-center gap-1">
+              {isTr ? 'Rehbere Sor' : 'Launch AI Guide'} <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </div>
+        </button>
+      </RevealOnScroll>
+
+      {/* 7. Mobile App & Android APK Download */}
+      <RevealOnScroll>
+        <div className="glass-panel rounded-[28px] p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-5">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-stone-900/[0.06] dark:bg-white/10 text-[#9A6324] dark:text-[#E2B46A] flex items-center justify-center shrink-0">
+              <Smartphone className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="font-display text-xl sm:text-2xl font-extrabold text-[#111318] dark:text-[#F5F3EF]">
+                {isTr ? 'Android APK ve Mobil Uygulama' : 'Android APK & Mobile App'}
+              </h3>
+              <p className="text-xs sm:text-sm text-stone-600 dark:text-stone-300 mt-1 max-w-2xl leading-relaxed">
+                {isTr
+                  ? 'HeritageAR’ı imzalı Android APK dosyasıyla doğrudan telefonunuza kurun veya Ana Ekrana Ekle ile tam ekran mobil uygulama olarak çalıştırın.'
+                  : 'Install HeritageAR directly on your phone with the signed Android APK package or launch it full-screen from your mobile home screen.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <PWAInstallButton />
             <a
-              href="#collection"
-              className="text-xs font-medium text-sky-300 hover:text-white inline-flex items-center gap-1 whitespace-nowrap"
+              href="/downloads/HeritageAR.apk"
+              download="HeritageAR.apk"
+              className="glass-button inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full text-xs sm:text-sm font-semibold"
             >
-              {t.all} <ArrowRight className="w-3.5 h-3.5" />
+              <span>HeritageAR.apk (37 KB)</span>
             </a>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {featuredWorld.slice(0, 6).map((site) => (
-              <Link
-                key={site.id}
-                to={`/locations/${site.slug}`}
-                className="group glass-card rounded-3xl overflow-hidden flex flex-col"
-              >
-                <ArchivalPlate
-                  title={site.localizedName}
-                  accessionCode={site.accessionCode}
-                  category={site.category}
-                  thumbnailUrl={site.thumbnailUrl}
-                  city={site.city}
-                  dateText={site.constructionDateText}
-                  className="aspect-[16/10]"
-                />
-                <div className="p-5 flex-1 flex flex-col justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <p className="font-mono text-[11px] text-sky-300 tabular-nums">
-                      {site.city}, {site.country} · {site.constructionDateText}
-                    </p>
-                    <h3 className="font-display text-lg font-semibold text-white group-hover:text-sky-200 transition-colors leading-snug">
-                      {site.localizedName}
-                    </h3>
-                    <p className="text-xs text-slate-300/85 line-clamp-2 leading-relaxed">
-                      {site.excerpt}
-                    </p>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-200 group-hover:text-sky-300">
-                    {t.openDossier} <ArrowRight className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Full Collection */}
-      <section id="collection" className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6 pb-8">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-t border-white/10 pt-10">
-          <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-              {t.navAtlas}
-            </h2>
-            <p className="font-mono text-xs text-slate-400 mt-1 tabular-nums">
-              {formatNumber(filtered.length, lang)} / {formatNumber(locations.length, lang)} {t.monuments}
-            </p>
-          </div>
-          <select
-            aria-label={t.allCategories}
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="h-10 px-3.5 glass-input rounded-2xl text-xs font-medium cursor-pointer"
-          >
-            <option value="">{t.allCategories}</option>
-            {categories.map((c) => (
-              <option key={c} value={c}>{formatCategoryLabel(c, lang)}</option>
-            ))}
-          </select>
         </div>
-
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setMacroRegion('')}
-            className={`px-3.5 py-1.5 rounded-2xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
-              macroRegion === ''
-                ? 'bg-white text-[#0B1220] border-white'
-                : 'bg-white/5 text-slate-300 border-white/12 hover:bg-white/10'
-            }`}
-          >
-            {t.all}
-          </button>
-          {regions.map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setMacroRegion(r)}
-              className={`px-3.5 py-1.5 rounded-2xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
-                macroRegion === r
-                  ? 'bg-white text-[#0B1220] border-white'
-                  : 'bg-white/5 text-slate-300 border-white/12 hover:bg-white/10'
-              }`}
-            >
-              {formatRegionLabel(r, lang)}
-            </button>
-          ))}
-        </div>
-
-        {loading && (
-          <div className="glass-panel rounded-3xl p-12 text-center text-sm text-slate-400">
-            {t.loadingDossier}
-          </div>
-        )}
-
-        {!loading && filtered.length === 0 && (
-          <div className="glass-panel rounded-3xl p-10 text-center space-y-4">
-            <p className="text-sm text-slate-300">{t.noResults}</p>
-            <button
-              type="button"
-              onClick={() => navigate(`/scan?q=${encodeURIComponent(searchQuery)}`)}
-              className="glass-btn-primary px-5 py-2.5 text-xs font-semibold rounded-2xl cursor-pointer"
-            >
-              {t.search} “{searchQuery}”
-            </button>
-          </div>
-        )}
-
-        {!loading && filtered.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filtered.map((site) => (
-              <Link
-                key={site.id}
-                to={`/locations/${site.slug}`}
-                className="group glass-card rounded-3xl overflow-hidden flex flex-col"
-              >
-                <ArchivalPlate
-                  title={site.localizedName}
-                  accessionCode={site.accessionCode}
-                  category={site.category}
-                  thumbnailUrl={site.thumbnailUrl}
-                  city={site.city}
-                  dateText={site.constructionDateText}
-                  className="aspect-[16/10]"
-                />
-                <div className="p-4 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="font-display text-base font-semibold text-white group-hover:text-sky-200 transition-colors truncate">
-                      {site.localizedName}
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-0.5 truncate">
-                      {site.city}, {site.country}
-                    </p>
-                  </div>
-                  <span className="font-mono text-[11px] text-slate-300 bg-white/8 border border-white/10 px-2 py-0.5 rounded-xl tabular-nums shrink-0">
-                    {site.constructionDateText}
-                  </span>
-                </div>
-              </Link>
-            ))}
-          </div>
-        )}
-      </section>
+      </RevealOnScroll>
     </div>
   );
 }

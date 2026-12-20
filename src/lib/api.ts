@@ -153,6 +153,7 @@ export interface GlobalStateDTO {
   lat: number;
   lng: number;
   cityCount: number;
+  thumbnailUrl?: string | null;
 }
 
 export interface GlobalCityDTO {
@@ -189,6 +190,9 @@ export interface ChronosSummaryDTO {
   countries: number;
   states: number;
   districts: number;
+  moduleThumbs?: Record<string, string | null>;
+  categoryThumbs?: Record<string, string | null>;
+  topicThumbs?: Record<string, string | null>;
 }
 
 export interface ChronosEpochDTO {
@@ -200,6 +204,7 @@ export interface ChronosEpochDTO {
   color: string;
   summaryTr: string;
   summaryEn: string;
+  thumbnailUrl?: string | null;
 }
 
 export interface ChronosFigureDTO {
@@ -213,6 +218,7 @@ export interface ChronosFigureDTO {
   summary: string;
   wikiTitle: string;
   isLiving?: boolean;
+  thumbnailUrl?: string | null;
 }
 
 export interface WikiSearchHitDTO {
@@ -220,6 +226,7 @@ export interface WikiSearchHitDTO {
   snippet: string;
   url: string;
   lang: string;
+  thumbnailUrl?: string | null;
 }
 
 export interface ChronosCivilizationDTO {
@@ -231,6 +238,7 @@ export interface ChronosCivilizationDTO {
   capital: string;
   summary: string;
   wikiTitle: string;
+  thumbnailUrl?: string | null;
 }
 
 export interface ChronosWikiDTO {
@@ -248,9 +256,12 @@ export interface WorldNewsItemDTO {
   region: 'Global' | 'Europe' | 'MENA' | 'Asia' | 'Americas' | 'Africa';
   publishedAt: string;
   summary: string;
+  thumbnailUrl?: string | null;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+const inFlightGets = new Map<string, Promise<unknown>>();
+
+async function executeRequest<T>(path: string, init: RequestInit, attempt = 0): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('X-Requested-With', 'HeritageAR');
   if (init.body && !headers.has('Content-Type')) {
@@ -265,6 +276,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
     credentials: 'include',
   });
+
+  if (res.status === 429 && (init.method ?? 'GET').toUpperCase() === 'GET' && attempt < 1) {
+    await new Promise((r) => setTimeout(r, 550));
+    return executeRequest<T>(path, init, attempt + 1);
+  }
 
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -291,6 +307,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     );
   }
   return data as T;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' || init.signal) {
+    return executeRequest<T>(path, init);
+  }
+  const key = `${path}|${inMemoryToken ? 'auth' : 'anon'}`;
+  const existing = inFlightGets.get(key);
+  if (existing) return existing as Promise<T>;
+  const promise = executeRequest<T>(path, init).finally(() => {
+    inFlightGets.delete(key);
+  });
+  inFlightGets.set(key, promise);
+  return promise;
 }
 
 export const api = {
@@ -571,17 +602,35 @@ export const api = {
     );
   },
 
-  // Assistant
+  // Assistant & Photorealistic Media
+  assistantModels: () =>
+    request<{
+      models: {
+        id: string;
+        label: string;
+        provider: string;
+        tier: 'keyless' | 'hf-router' | 'local';
+        available: boolean;
+        description: string;
+      }[];
+      groundedDate: string;
+    }>('/assistant/models'),
   askAssistant: (body: {
     locationId?: string | null;
     question: string;
     language?: Language;
+    model?: string;
+    webSearch?: boolean;
     history?: { role: 'user' | 'assistant'; content: string }[];
   }) =>
     request<AssistantAnswerDTO>('/assistant/ask', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  websiteThumbs: () =>
+    request<{ thumbs: Record<string, string> }>('/websites/thumbs'),
+  resolvePhoto: (q: string) =>
+    request<{ url: string | null }>(`/media/photo?q=${encodeURIComponent(q)}`),
 
   // Quests, Quizzes, Bookmarks, Notifications
   listQuests: () => request<{ quests: QuestDTO[] }>('/quests'),
@@ -706,4 +755,13 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ role }),
     }),
+  translateTexts: (texts: string[], targetLang: Language) =>
+    request<{ translations: Record<string, string>; missing: string[] }>('/translate', {
+      method: 'POST',
+      body: JSON.stringify({ texts, targetLang }),
+    }),
+  getSubjectEssay: (query: string, lang: Language) =>
+    request<{ article: { title: string; extract: string; url: string | null; lang: string } | null }>(
+      `/subject-essay?q=${encodeURIComponent(query)}&lang=${encodeURIComponent(lang)}`,
+    ),
 };

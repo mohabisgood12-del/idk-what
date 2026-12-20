@@ -19,7 +19,7 @@ export interface LocalizedPlanetData {
   diameterKm: string;
 }
 
-const PLANET_NAMES: Record<string, Record<Language, string>> = {
+const PLANET_NAMES: Record<string, Partial<Record<Language, string>> & { en: string }> = {
   mercury: { en: 'Mercury', tr: 'Merkür', ar: 'عطارد', es: 'Mercurio', fr: 'Mercure', de: 'Merkur', it: 'Mercurio', pt: 'Mercúrio', ru: 'Меркурий', zh: '水星', ja: '水星', ko: '수성', hi: 'बुध', fa: 'عطارد', id: 'Merkurius', vi: 'Sao Thủy', nl: 'Mercurius', pl: 'Merkury', uk: 'Меркурій', el: 'Ερμής', sv: 'Merkurius', th: 'ดาวพุธ', he: 'כוכב חמה', ur: 'عطارد' },
   venus: { en: 'Venus', tr: 'Venüs', ar: 'الزهرة', es: 'Venus', fr: 'Vénus', de: 'Venus', it: 'Venere', pt: 'Vênus', ru: 'Венера', zh: '金星', ja: '金星', ko: '금성', hi: 'शुक्र', fa: 'زهره', id: 'Venus', vi: 'Sao Kim', nl: 'Venus', pl: 'Wenus', uk: 'Венера', el: 'Αφροδίτη', sv: 'Venus', th: 'ดาวศุกร์', he: 'נוגה', ur: 'زہرہ' },
   earth: { en: 'Earth', tr: 'Dünya', ar: 'الأرض', es: 'Tierra', fr: 'Terre', de: 'Erde', it: 'Terra', pt: 'Terra', ru: 'Земля', zh: '地球', ja: '地球', ko: '지구', hi: 'पृथ्वी', fa: 'زمین', id: 'Bumi', vi: 'Trái Đất', nl: 'Aarde', pl: 'Ziemia', uk: 'Земля', el: 'Γη', sv: 'Jorden', th: 'โลก', he: 'כדור הארץ', ur: 'زمین' },
@@ -30,7 +30,7 @@ const PLANET_NAMES: Record<string, Record<Language, string>> = {
   neptune: { en: 'Neptune', tr: 'Neptün', ar: 'نبتون', es: 'Neptuno', fr: 'Neptune', de: 'Neptun', it: 'Nettuno', pt: 'Netuno', ru: 'Нептун', zh: '海王星', ja: '海王星', ko: '해왕성', hi: 'वरुण', fa: 'نپتون', id: 'Neptunus', vi: 'Sao Hải Vương', nl: 'Neptunus', pl: 'Neptun', uk: 'Нептун', el: 'Ποσειδώνας', sv: 'Neptunus', th: 'ดาวเนปจูน', he: 'נפטון', ur: 'نیپچون' },
 };
 
-const PLANET_FACTS: Record<string, Record<Language, string>> = {
+const PLANET_FACTS: Record<string, Partial<Record<Language, string>> & { en: string }> = {
   mercury: {
     en: 'Closest and fastest-orbiting rocky planet.',
     tr: 'Güneş’e en yakın ve en hızlı dönen kayalık gezegen.',

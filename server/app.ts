@@ -49,7 +49,11 @@ import {
   verifyPassword,
 } from './lib/security.ts';
 import { haversineKm } from './lib/geo.ts';
-import { askAssistant } from './services/assistant.ts';
+import { askAssistant, listAvailableAiModels } from './services/assistant.ts';
+import {
+  resolveWebsitePhotorealisticThumbs,
+  searchWikimediaCommonsPhoto,
+} from './services/mediaResolver.ts';
 import {
   enrichMonument,
   fetchDistrictGeometry,
@@ -69,6 +73,7 @@ import {
   queryWorldDistrictsCompat,
 } from './services/globalDirectory.ts';
 import {
+  dedupeThumbnails,
   fetchChronosWikiSummary,
   fetchWorldMonitorNews,
   getChronosCivilizations,
@@ -76,10 +81,12 @@ import {
   getFiguresTotalCount,
   getTimelineSnapshot,
   listChronosEpochs,
+  resolveHubThumbnails,
+  resolveWikiThumbnailsBatch,
   runPrimeResearch,
   searchWikiLive,
 } from './services/chronosService.ts';
-import { getLocalizedWikiArticle, getWikidataLabelsBatch } from './services/localization.ts';
+import { getLocalizedWikiArticle, getWikidataLabelsBatch, translateTextsBatch } from './services/localization.ts';
 
 declare global {
   namespace Express {
@@ -110,10 +117,11 @@ function parseBody<T>(schema: { safeParse: (d: unknown) => { success: boolean; d
 }
 
 // Simple bounded sliding-window rate limiter (disabled in NODE_ENV=test)
-function createRateLimiter(maxRequests: number, windowMs: number) {
+function createRateLimiter(maxRequests: number, windowMs: number, skipPaths?: Set<string>) {
   const hits = new Map<string, number[]>();
   return (req: Request, _res: Response, next: NextFunction) => {
     if (process.env.NODE_ENV === 'test') return next();
+    if (skipPaths && skipPaths.has(req.path)) return next();
     const key = req.ip || 'unknown';
     const now = Date.now();
     const cutoff = now - windowMs;
@@ -282,11 +290,12 @@ export async function createApp(customStore?: AppStore) {
     );
   };
 
-  // Rate limiters
-  const apiLimiter = createRateLimiter(300, 60_000);
-  const authLimiter = createRateLimiter(25, 15 * 60_000);
-  const assistantLimiter = createRateLimiter(20, 60_000);
-  const submissionLimiter = createRateLimiter(12, 60 * 60_000);
+  // Rate limiters (generous for shared proxy previews & multi-language browsing)
+  const apiLimiter = createRateLimiter(3000, 60_000, new Set(['/health', '/translate']));
+  const translateLimiter = createRateLimiter(600, 60_000);
+  const authLimiter = createRateLimiter(100, 15 * 60_000);
+  const assistantLimiter = createRateLimiter(60, 60_000);
+  const submissionLimiter = createRateLimiter(40, 60 * 60_000);
 
   // Liveness health check
   app.get('/health', (_req, res) => {
@@ -742,7 +751,31 @@ export async function createApp(customStore?: AppStore) {
       }
     }
 
-    res.json({ items, total: filtered.length });
+    // Batch-resolve any missing monument photos from Wikipedia and cache onto store locations
+    const missingPairs = slice
+      .filter((loc) => !loc.thumbnailUrl)
+      .map((loc) => {
+        const wikiPart = loc.wikipediaUrl?.split('/wiki/')[1];
+        const title = wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, ' ').trim() : loc.officialName.trim();
+        return { loc, title };
+      });
+    if (missingPairs.length > 0) {
+      const resolvedThumbs = await resolveWikiThumbnailsBatch(
+        missingPairs.map((p) => p.title),
+        'en',
+      );
+      for (let i = 0; i < slice.length; i += 1) {
+        if (items[i].thumbnailUrl) continue;
+        const pair = missingPairs.find((p) => p.loc.id === slice[i].id);
+        const url = pair ? resolvedThumbs.get(pair.title) ?? null : null;
+        if (url) {
+          slice[i].thumbnailUrl = url;
+          items[i] = { ...items[i], thumbnailUrl: url };
+        }
+      }
+    }
+
+    res.json({ items: dedupeThumbnails(items), total: filtered.length });
   });
 
   api.get('/locations/:id', async (req, res, next) => {
@@ -783,12 +816,34 @@ export async function createApp(customStore?: AppStore) {
     return res.json(store.getNearbyCameras(loc.latitude, loc.longitude, radiusKm));
   });
 
-  api.get('/cameras', (req, res) => {
+  const extractCameraWikiTitle = (cam: { name: string; locationId: string | null }): string => {
+    if (cam.locationId) {
+      const loc = store.findLocationByKey(cam.locationId);
+      if (loc) {
+        const wikiPart = loc.wikipediaUrl?.split('/wiki/')[1];
+        return wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, ' ').trim() : loc.officialName.trim();
+      }
+    }
+    const dashParts = cam.name.split('—').map((s) => s.trim()).filter(Boolean);
+    const rawPart = dashParts.length >= 2 ? dashParts[1] : dashParts[0] || cam.name;
+    return rawPart.split('&')[0].split('/')[0].replace(/\s+/g, ' ').trim();
+  };
+
+  api.get('/cameras', async (req, res) => {
     const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
-    const cameras = store.getPublicCameras(category);
+    const rawCameras = store.getPublicCameras(category);
+    const titles = rawCameras.map((c) => extractCameraWikiTitle(c));
+    const thumbMap = await resolveWikiThumbnailsBatch(titles, 'en');
+    const enriched = dedupeThumbnails(
+      rawCameras.map((cam, idx) => {
+        const loc = cam.locationId ? store.findLocationByKey(cam.locationId) : null;
+        const resolved = thumbMap.get(titles[idx]) ?? loc?.thumbnailUrl ?? null;
+        return { ...cam, thumbnailUrl: resolved };
+      }),
+    );
     res.json({
-      cameras,
-      total: cameras.length,
+      cameras: enriched,
+      total: enriched.length,
       policy: 'Only active, publisher-authorized, non-offline public camera portals are listed.',
     });
   });
@@ -893,13 +948,25 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
-  api.get('/world/provinces', (req, res) => {
+  api.get('/world/provinces', async (req, res) => {
     const region = typeof req.query.region === 'string' ? req.query.region.trim() : undefined;
     const countryCode = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : undefined;
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
     const limit = Number(req.query.limit) || 120;
     const offset = Number(req.query.offset) || 0;
-    res.json(listAllGlobalProvinces({ region, countryCode, q, limit, offset }));
+    const page = listAllGlobalProvinces({ region, countryCode, q, limit, offset });
+    const titleQueries = page.items.flatMap((st) => [st.name.trim(), `${st.name.trim()}, ${st.countryName.trim()}`]);
+    const thumbMap = await resolveWikiThumbnailsBatch(titleQueries, 'en');
+    const enrichedItems = dedupeThumbnails(
+      page.items.map((st) => ({
+        ...st,
+        thumbnailUrl:
+          thumbMap.get(`${st.name.trim()}, ${st.countryName.trim()}`) ??
+          thumbMap.get(st.name.trim()) ??
+          null,
+      })),
+    );
+    res.json({ ...page, items: enrichedItems });
   });
 
   api.get('/world/cities', (req, res) => {
@@ -997,12 +1064,13 @@ export async function createApp(customStore?: AppStore) {
   });
 
   // Historical Atlas — Figures (15,000+), Civilizations, Living Timeline, Prime Research & News
-  const handleSummary = (_req: Request, res: Response) => {
+  const handleSummary = async (_req: Request, res: Response) => {
     const dir = getGlobalDirectoryStats();
     const civs = getChronosCivilizations({ limit: 1 });
     const epochs = listChronosEpochs();
     const publicCameras = store.getPublicCameras().length;
     const locationsCount = [...store.locations.values()].filter((l) => !l.quarantine).length;
+    const hubThumbs = await resolveHubThumbnails();
     res.json({
       figures: getFiguresTotalCount(),
       civilizations: civs.total,
@@ -1012,6 +1080,9 @@ export async function createApp(customStore?: AppStore) {
       countries: dir.countries,
       states: dir.states,
       districts: dir.cities,
+      moduleThumbs: hubThumbs.moduleThumbs,
+      categoryThumbs: hubThumbs.categoryThumbs,
+      topicThumbs: hubThumbs.topicThumbs,
     });
   };
   api.get('/atlas/summary', handleSummary);
@@ -1029,18 +1100,37 @@ export async function createApp(customStore?: AppStore) {
     return /\b(BCE|BC)\b/i.test(text) ? -n : n;
   };
 
-  api.get('/atlas/epochs', (_req, res) => {
+  const EPOCH_COVER_TITLES: Record<string, string> = {
+    ancient: 'Göbekli Tepe',
+    classical: 'Parthenon',
+    medieval: 'Alhambra',
+    early_modern: 'Florence Cathedral',
+    industrial: 'Eiffel Tower',
+    modern: 'Apollo 8',
+  };
+
+  api.get('/atlas/epochs', async (_req, res) => {
     const epochs = listChronosEpochs();
-    const enriched = epochs.map((ep) => {
-      const figures = getChronosFigures({ epoch: ep.id, limit: 1 }).total;
-      const civilizations = getChronosCivilizations({ epoch: ep.id, limit: 1 }).total;
-      const monuments = [...store.locations.values()].filter((loc) => {
-        if (loc.quarantine) return false;
-        const yr = parseMonumentYear(loc);
-        return yr !== null && yr >= ep.startYear && yr <= ep.endYear;
-      }).length;
-      return { ...ep, figuresCount: figures, civilizationsCount: civilizations, monumentsCount: monuments };
-    });
+    const thumbMap = await resolveWikiThumbnailsBatch(Object.values(EPOCH_COVER_TITLES), 'en');
+    const enriched = dedupeThumbnails(
+      epochs.map((ep) => {
+        const figures = getChronosFigures({ epoch: ep.id, limit: 1 }).total;
+        const civilizations = getChronosCivilizations({ epoch: ep.id, limit: 1 }).total;
+        const monuments = [...store.locations.values()].filter((loc) => {
+          if (loc.quarantine) return false;
+          const yr = parseMonumentYear(loc);
+          return yr !== null && yr >= ep.startYear && yr <= ep.endYear;
+        }).length;
+        const wikiTitle = EPOCH_COVER_TITLES[ep.id];
+        return {
+          ...ep,
+          figuresCount: figures,
+          civilizationsCount: civilizations,
+          monumentsCount: monuments,
+          thumbnailUrl: wikiTitle ? thumbMap.get(wikiTitle) ?? null : null,
+        };
+      }),
+    );
     res.json({ epochs: enriched });
   });
 
@@ -1074,33 +1164,82 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
-  const handleFigures = (req: Request, res: Response) => {
+  const handleFigures = async (req: Request, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q : undefined;
     const region = typeof req.query.region === 'string' ? req.query.region : undefined;
     const role = typeof req.query.role === 'string' ? req.query.role : undefined;
     const epoch = typeof req.query.epoch === 'string' ? req.query.epoch : undefined;
     const limit = Number(req.query.limit) || 60;
     const offset = Number(req.query.offset) || 0;
-    res.json(getChronosFigures({ q, region, role, epoch, limit, offset }));
+    const data = getChronosFigures({ q, region, role, epoch, limit, offset });
+    const thumbMap = await resolveWikiThumbnailsBatch(
+      data.items.slice(0, 120).map((f) => (f.wikiTitle || f.name).trim()),
+      'en',
+    );
+    res.json({
+      ...data,
+      items: dedupeThumbnails(
+        data.items.map((f) => ({
+          ...f,
+          thumbnailUrl: f.thumbnailUrl ?? thumbMap.get((f.wikiTitle || f.name).trim()) ?? null,
+        })),
+      ),
+    });
   };
   api.get('/figures', handleFigures);
   api.get('/chronos/figures', handleFigures);
 
-  const handleCivilizations = (req: Request, res: Response) => {
+  const handleCivilizations = async (req: Request, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q : undefined;
     const region = typeof req.query.region === 'string' ? req.query.region : undefined;
     const epoch = typeof req.query.epoch === 'string' ? req.query.epoch : undefined;
     const limit = Number(req.query.limit) || 300;
     const offset = Number(req.query.offset) || 0;
-    res.json(getChronosCivilizations({ q, region, epoch, limit, offset }));
+    const data = getChronosCivilizations({ q, region, epoch, limit, offset });
+    const thumbMap = await resolveWikiThumbnailsBatch(
+      data.items.slice(0, 120).map((c) => (c.wikiTitle || c.name).trim()),
+      'en',
+    );
+    res.json({
+      ...data,
+      items: dedupeThumbnails(
+        data.items.map((c) => ({
+          ...c,
+          thumbnailUrl: c.thumbnailUrl ?? thumbMap.get((c.wikiTitle || c.name).trim()) ?? null,
+        })),
+      ),
+    });
   };
   api.get('/civilizations', handleCivilizations);
   api.get('/chronos/civilizations', handleCivilizations);
 
-  const handleTimeline = (req: Request, res: Response) => {
+  const handleTimeline = async (req: Request, res: Response) => {
     const yearParam = Number(req.query.year);
     const year = Number.isFinite(yearParam) ? yearParam : 1453;
-    res.json(getTimelineSnapshot(year));
+    const snap = getTimelineSnapshot(year);
+    const titles = [
+      ...snap.civilizations.slice(0, 50).map((c) => (c.wikiTitle || c.name).trim()),
+      ...snap.figures.slice(0, 50).map((f) => (f.wikiTitle || f.name).trim()),
+    ];
+    const thumbMap = await resolveWikiThumbnailsBatch(titles, 'en');
+    const sharedUsed = new Set<string>();
+    res.json({
+      ...snap,
+      civilizations: dedupeThumbnails(
+        snap.civilizations.map((c) => ({
+          ...c,
+          thumbnailUrl: c.thumbnailUrl ?? thumbMap.get((c.wikiTitle || c.name).trim()) ?? null,
+        })),
+        sharedUsed,
+      ),
+      figures: dedupeThumbnails(
+        snap.figures.map((f) => ({
+          ...f,
+          thumbnailUrl: f.thumbnailUrl ?? thumbMap.get((f.wikiTitle || f.name).trim()) ?? null,
+        })),
+        sharedUsed,
+      ),
+    });
   };
   api.get('/timeline', handleTimeline);
   api.get('/chronos/timeline', handleTimeline);
@@ -1147,6 +1286,41 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
+  api.post('/translate', translateLimiter, async (req, res, next) => {
+    try {
+      const body = req.body as { texts?: unknown; targetLang?: unknown };
+      const targetLang = parseLang(body?.targetLang);
+      const rawTexts = Array.isArray(body?.texts) ? body.texts : [];
+      const texts = rawTexts
+        .filter((x): x is string => typeof x === 'string')
+        .map((x) => x.trim())
+        .filter((x) => x.length > 0 && x.length <= 2000)
+        .slice(0, 40);
+      if (texts.length === 0) {
+        res.json({ translations: {}, missing: [] });
+        return;
+      }
+      const result = await translateTextsBatch(texts, targetLang);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/subject-essay', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2 || q.length > 140) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 2 and 140 characters.');
+      }
+      const lang = parseLang(req.query.lang);
+      const article = await getLocalizedWikiArticle(q, lang);
+      res.json({ article });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   const handleNews = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
@@ -1178,6 +1352,13 @@ export async function createApp(customStore?: AppStore) {
   });
 
   // ===== ASSISTANT =====
+  api.get('/assistant/models', (_req, res) => {
+    res.json({
+      models: listAvailableAiModels(),
+      groundedDate: new Date().toISOString().slice(0, 10),
+    });
+  });
+
   api.post('/assistant/ask', assistantLimiter, async (req, res, next) => {
     try {
       const input = parseBody(assistantAskSchema, req.body);
@@ -1188,9 +1369,64 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
+  // ===== PHOTOREALISTIC MEDIA RESOLVER =====
+  api.get('/websites/thumbs', async (_req, res, next) => {
+    try {
+      const thumbs = await resolveWebsitePhotorealisticThumbs();
+      res.json({ thumbs });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get('/media/photo', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      if (q.length < 2 || q.length > 120) {
+        throw new AppError(400, 'BAD_REQUEST', 'Query parameter q must be between 2 and 120 characters.');
+      }
+      const url = await searchWikimediaCommonsPhoto(q);
+      res.json({ url });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // ===== EXPLORATION: QUESTS, QUIZZES, BOOKMARKS, NOTIFICATIONS =====
-  api.get('/quests', (req, res) => {
-    res.json({ quests: store.getQuestsForUser(req.user?.id) });
+  api.get('/quests', async (req, res) => {
+    const rawQuests = store.getQuestsForUser(req.user?.id);
+    const stepLocTitles: string[] = [];
+    for (const qst of rawQuests) {
+      for (const st of qst.steps) {
+        if (!st.locationSlug) continue;
+        const loc = store.findLocationByKey(st.locationSlug);
+        if (loc && !loc.thumbnailUrl) {
+          const wikiPart = loc.wikipediaUrl?.split('/wiki/')[1];
+          stepLocTitles.push(wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, ' ').trim() : loc.officialName.trim());
+        }
+      }
+    }
+    const thumbMap = await resolveWikiThumbnailsBatch(stepLocTitles, 'en');
+    const usedQuestQuizUrls = new Set<string>();
+    const enriched = dedupeThumbnails(
+      rawQuests.map((qst) => {
+        for (const st of qst.steps) {
+          if (!st.locationSlug) continue;
+          const loc = store.findLocationByKey(st.locationSlug);
+          if (!loc) continue;
+          const wikiPart = loc.wikipediaUrl?.split('/wiki/')[1];
+          const title = wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, ' ').trim() : loc.officialName.trim();
+          const url = loc.thumbnailUrl ?? thumbMap.get(title) ?? null;
+          if (url && !usedQuestQuizUrls.has(url)) {
+            if (!loc.thumbnailUrl) loc.thumbnailUrl = url;
+            return { ...qst, thumbnailUrl: url };
+          }
+        }
+        return { ...qst, thumbnailUrl: null };
+      }),
+      usedQuestQuizUrls,
+    );
+    res.json({ quests: enriched });
   });
 
   api.post('/quests/:id/progress', requireAuth, (req, res, next) => {
@@ -1239,17 +1475,30 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
+  const QUIZ_COVER_TITLES: Record<string, string> = {
+    'qz-byzantine': 'Basilica Cistern',
+    'qz-ottoman': 'Topkapi Palace',
+    'qz-thrace-aegean': 'Library of Celsus',
+    'qz-governance': 'World Heritage Site',
+  };
+
   // Never leak correctIndex or explanation before submission!
-  api.get('/quizzes', (_req, res) => {
-    res.json({
-      quizzes: [...store.quizzes.values()].map((q) => ({
-        id: q.id,
-        title: q.title,
-        description: q.description,
-        questionCount: q.questions.length,
-        locationSlug: q.locationSlug,
-      })),
-    });
+  api.get('/quizzes', async (_req, res) => {
+    const thumbMap = await resolveWikiThumbnailsBatch(Object.values(QUIZ_COVER_TITLES), 'en');
+    const enriched = dedupeThumbnails(
+      [...store.quizzes.values()].map((q) => {
+        const title = QUIZ_COVER_TITLES[q.id];
+        return {
+          id: q.id,
+          title: q.title,
+          description: q.description,
+          questionCount: q.questions.length,
+          locationSlug: q.locationSlug,
+          thumbnailUrl: title ? thumbMap.get(title) ?? null : null,
+        };
+      }),
+    );
+    res.json({ quizzes: enriched });
   });
 
   api.get('/quizzes/:id', (req, res, next) => {
