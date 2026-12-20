@@ -628,8 +628,10 @@ export function createStore() {
     const filtered = options.action
       ? auditLogs.filter((l) => l.action.toLowerCase().includes(options.action!.toLowerCase()))
       : auditLogs;
-    const offset = Math.max(0, options.offset ?? 0);
-    const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+    const rawOffset = Number(options.offset);
+    const rawLimit = Number(options.limit);
+    const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0);
+    const limit = Math.min(200, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
     return {
       total: filtered.length,
       logs: filtered.slice(offset, offset + limit),

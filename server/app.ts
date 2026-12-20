@@ -37,7 +37,7 @@ import {
   type Language,
   type Role,
 } from '../shared/contracts.ts';
-import { createStore, type AppStore, type StoredUser } from './store.ts';
+import { createStore, type AppStore, type StoredSession, type StoredUser } from './store.ts';
 import { AppError, formatZodError } from './lib/errors.ts';
 import {
   generateOpaqueToken,
@@ -116,39 +116,136 @@ function parseBody<T>(schema: { safeParse: (d: unknown) => { success: boolean; d
   return res.data as T;
 }
 
-// Simple bounded sliding-window rate limiter (disabled in NODE_ENV=test)
-function createRateLimiter(maxRequests: number, windowMs: number, skipPaths?: Set<string>) {
+// Bounded sliding-window rate limiter (disabled in NODE_ENV=test unless TEST_RATE_LIMITS=on).
+// Two independent keys are supported: 'client' (req.ip, honours TRUST_PROXY) and 'socket'
+// (the raw TCP peer address, which a client can never spoof). Running both means a spoofed
+// X-Forwarded-For can at worst move a caller between client buckets, never past the socket cap.
+type LimiterKind = 'client' | 'socket';
+const MAX_RATE_LIMIT_KEYS = 20_000;
+
+function createRateLimiter(
+  maxRequests: number,
+  windowMs: number,
+  opts?: { skipPaths?: Set<string>; kind?: LimiterKind },
+) {
   const hits = new Map<string, number[]>();
-  return (req: Request, _res: Response, next: NextFunction) => {
-    if (process.env.NODE_ENV === 'test') return next();
+  const skipPaths = opts?.skipPaths;
+  const kind: LimiterKind = opts?.kind ?? 'client';
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (process.env.NODE_ENV === 'test' && process.env.TEST_RATE_LIMITS !== 'on') return next();
     if (skipPaths && skipPaths.has(req.path)) return next();
-    const key = req.ip || 'unknown';
+    const peer = kind === 'socket' ? req.socket.remoteAddress : req.ip;
+    const key = `${kind === 'socket' ? 's' : 'c'}:${peer || 'unknown'}`;
     const now = Date.now();
     const cutoff = now - windowMs;
-    const arr = (hits.get(key) ?? []).filter((t) => t > cutoff);
+    const previous = hits.get(key) ?? [];
+    // Sliding window: drop timestamps that fell out of the window.
+    let start = 0;
+    while (start < previous.length && previous[start] <= cutoff) start += 1;
+    const arr = start > 0 ? previous.slice(start) : previous;
     if (arr.length >= maxRequests) {
+      hits.set(key, arr);
+      const retryAfterSec = Math.max(1, Math.ceil((arr[0] + windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
       return next(new AppError(429, 'RATE_LIMITED', 'Too many requests. Please try again shortly.'));
     }
     arr.push(now);
     hits.set(key, arr);
-    if (hits.size > 5000) {
+    if (hits.size > MAX_RATE_LIMIT_KEYS) {
+      // Evict empty/expired buckets first, then oldest-inserted ones to keep memory bounded.
       for (const [k, v] of hits.entries()) {
-        if (v.every((t) => t <= cutoff)) hits.delete(k);
+        if (v.length === 0 || v[v.length - 1] <= cutoff) hits.delete(k);
+      }
+      while (hits.size > MAX_RATE_LIMIT_KEYS) {
+        const oldest = hits.keys().next().value;
+        if (oldest === undefined) break;
+        hits.delete(oldest);
       }
     }
     return next();
   };
 }
 
+// Bounded per-account login throttle: slows distributed password guessing that rotates IPs.
+const LOGIN_MAX_FAILURES = 8;
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_LOCKOUT_MS = 15 * 60_000;
+const MAX_TRACKED_LOGIN_KEYS = 20_000;
+
+function createLoginThrottle() {
+  const failures = new Map<string, { count: number; firstAt: number; lockedUntil: number }>();
+
+  const prune = (now: number) => {
+    for (const [k, v] of failures.entries()) {
+      if (v.lockedUntil <= now && now - v.firstAt > LOGIN_WINDOW_MS) failures.delete(k);
+    }
+    while (failures.size > MAX_TRACKED_LOGIN_KEYS) {
+      const oldest = failures.keys().next().value;
+      if (oldest === undefined) break;
+      failures.delete(oldest);
+    }
+  };
+
+  return {
+    retryAfterSeconds(email: string): number {
+      const entry = failures.get(email);
+      if (!entry) return 0;
+      const now = Date.now();
+      if (entry.lockedUntil > now) return Math.ceil((entry.lockedUntil - now) / 1000);
+      return 0;
+    },
+    recordFailure(email: string): void {
+      const now = Date.now();
+      const entry = failures.get(email);
+      if (!entry || now - entry.firstAt > LOGIN_WINDOW_MS) {
+        failures.delete(email);
+        failures.set(email, { count: 1, firstAt: now, lockedUntil: 0 });
+      } else {
+        entry.count += 1;
+        if (entry.count >= LOGIN_MAX_FAILURES) {
+          entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
+          entry.count = 0;
+          entry.firstAt = now;
+        }
+      }
+      if (failures.size > MAX_TRACKED_LOGIN_KEYS) prune(now);
+    },
+    clear(email: string): void {
+      failures.delete(email);
+    },
+    prune,
+  };
+}
+
+const MAX_SESSIONS_PER_USER = 20;
+const MAX_TOTAL_SESSIONS = 50_000;
+
 export async function createApp(customStore?: AppStore) {
   const store = customStore ?? createStore();
   await store.initEnvAdmin();
 
   const app = express();
-  app.set('trust proxy', 1);
+  // Number of reverse-proxy hops to trust for req.ip (default 1, matching the previous behaviour).
+  // Set TRUST_PROXY=false when the app is exposed directly to clients so X-Forwarded-For is ignored.
+  {
+    const raw = process.env.TRUST_PROXY?.trim();
+    let trust: boolean | number | string = 1;
+    if (raw !== undefined && raw !== '') {
+      if (raw === 'false' || raw === '0') trust = false;
+      else if (raw === 'true') trust = true;
+      else if (/^\d+$/.test(raw)) trust = Number(raw);
+      else trust = raw;
+    }
+    app.set('trust proxy', trust);
+  }
   app.disable('x-powered-by');
+  // Escape <, >, & in JSON responses as defense-in-depth against JSON-in-HTML XSS.
+  app.set('json escape', true);
 
-  // Security headers compatible with iframe preview (no X-Frame-Options)
+  // Security headers. CSP is left unset (MapLibre/tiles would break) except for frame-ancestors,
+  // and framing is only restricted in production (or whenever ALLOW_IFRAME_EMBED is not 'true')
+  // so that trusted preview iframes keep working while real deployments cannot be clickjacked.
+  const allowIframeEmbed = process.env.ALLOW_IFRAME_EMBED === 'true';
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -156,6 +253,13 @@ export async function createApp(customStore?: AppStore) {
       frameguard: false,
     }),
   );
+  app.use((_req, res, next) => {
+    if (!allowIframeEmbed) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+    }
+    next();
+  });
   app.use(compression());
   app.use(cookieParser());
   app.use(express.json({ limit: '64kb' }));
@@ -180,6 +284,7 @@ export async function createApp(customStore?: AppStore) {
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
+      res.setHeader('Vary', 'Origin');
       const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
       let sameHost = false;
       try {
@@ -192,14 +297,50 @@ export async function createApp(customStore?: AppStore) {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Max-Age', '600');
       }
     }
     if (req.method === 'OPTIONS') return res.status(204).end();
-    next();
+    return next();
   });
 
+  // Session index: O(1) token-hash lookup instead of scanning every session on each request.
+  const sessionByTokenHash = new Map<string, StoredSession>();
+  const loginThrottle = createLoginThrottle();
+  const pendingRegistrations = new Set<string>();
+
+  const revokeSession = (sessionId: string): void => {
+    const sess = store.sessions.get(sessionId);
+    if (sess) sessionByTokenHash.delete(sess.tokenHash);
+    store.sessions.delete(sessionId);
+  };
+
+  const revokeUserSessions = (userId: string, exceptSessionId?: string): void => {
+    for (const [sid, sess] of store.sessions.entries()) {
+      if (sess.userId !== userId || sid === exceptSessionId) continue;
+      sessionByTokenHash.delete(sess.tokenHash);
+      store.sessions.delete(sid);
+    }
+  };
+
+  // Periodically evict expired sessions and reset tokens so memory cannot grow without bound.
+  const maintenanceTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [sid, sess] of store.sessions.entries()) {
+      if (sess.expiresAt <= now) {
+        sessionByTokenHash.delete(sess.tokenHash);
+        store.sessions.delete(sid);
+      }
+    }
+    for (const [tid, token] of store.resetTokens.entries()) {
+      if (token.expiresAt <= now || token.usedAt) store.resetTokens.delete(tid);
+    }
+    loginThrottle.prune(now);
+  }, 5 * 60_000);
+  maintenanceTimer.unref?.();
+
   // Attach session from Bearer token (primary) OR cookie (secondary)
-  app.use((req, _res, next) => {
+  app.use((req, res, next) => {
     const authHeader = req.headers.authorization;
     let rawToken: string | undefined;
     let viaCookie = false;
@@ -209,19 +350,23 @@ export async function createApp(customStore?: AppStore) {
       rawToken = String(req.cookies[SESSION_COOKIE]);
       viaCookie = true;
     }
-    if (rawToken && rawToken.length >= 16) {
+    if (rawToken && rawToken.length >= 16 && rawToken.length <= 512) {
       const tokenHash = sha256Hex(rawToken);
-      const sess = [...store.sessions.values()].find((s) => s.tokenHash === tokenHash);
+      const sess = sessionByTokenHash.get(tokenHash);
       if (sess) {
         if (sess.expiresAt <= Date.now()) {
-          store.sessions.delete(sess.id);
+          revokeSession(sess.id);
         } else {
           const user = store.users.get(sess.userId);
           if (user) {
             req.user = user;
             req.sessionId = sess.id;
             req.authViaCookie = viaCookie;
+            // Never let shared caches or intermediaries store authenticated responses.
+            res.setHeader('Cache-Control', 'no-store');
             if (Date.now() - sess.lastUsedAt > 3600_000) sess.lastUsedAt = Date.now();
+          } else {
+            revokeSession(sess.id);
           }
         }
       }
@@ -263,9 +408,22 @@ export async function createApp(customStore?: AppStore) {
   };
 
   const issueSession = (res: Response, req: Request, userId: string): string => {
+    // Cap concurrent sessions per user (evict the least-recently-used) and globally.
+    const userSessions = [...store.sessions.values()]
+      .filter((s) => s.userId === userId)
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    while (userSessions.length >= MAX_SESSIONS_PER_USER) {
+      const oldest = userSessions.shift();
+      if (oldest) revokeSession(oldest.id);
+    }
+    if (store.sessions.size >= MAX_TOTAL_SESSIONS) {
+      const oldest = [...store.sessions.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+      if (oldest) revokeSession(oldest.id);
+    }
+
     const rawToken = generateOpaqueToken(32);
-    const ttlHours = Math.max(1, Number(process.env.SESSION_TTL_HOURS ?? 168));
-    const sess = {
+    const ttlHours = Math.max(1, Math.min(24 * 30, Number(process.env.SESSION_TTL_HOURS ?? 168) || 168));
+    const sess: StoredSession = {
       id: `ses-${crypto.randomUUID().slice(0, 12)}`,
       tokenHash: sha256Hex(rawToken),
       userId,
@@ -275,27 +433,42 @@ export async function createApp(customStore?: AppStore) {
       ipHash: hashIp(req.ip),
     };
     store.sessions.set(sess.id, sess);
+    sessionByTokenHash.set(sess.tokenHash, sess);
     const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
     res.setHeader(
       'Set-Cookie',
       `${SESSION_COOKIE}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; Max-Age=${ttlHours * 3600}; SameSite=${isHttps ? 'None; Secure; Partitioned' : 'Lax'}`,
     );
+    res.setHeader('Cache-Control', 'no-store');
     return rawToken;
   };
 
   const clearSessionCookie = (res: Response) => {
-    res.setHeader(
-      'Set-Cookie',
+    // Clear both the HTTP (Lax) and HTTPS (None; Secure; Partitioned) cookie variants.
+    res.setHeader('Set-Cookie', [
+      `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax`,
       `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=None; Secure; Partitioned`,
-    );
+    ]);
   };
 
-  // Rate limiters (generous for shared proxy previews & multi-language browsing)
-  const apiLimiter = createRateLimiter(3000, 60_000, new Set(['/health', '/translate']));
-  const translateLimiter = createRateLimiter(600, 60_000);
-  const authLimiter = createRateLimiter(100, 15 * 60_000);
-  const assistantLimiter = createRateLimiter(60, 60_000);
-  const submissionLimiter = createRateLimiter(40, 60 * 60_000);
+  // Rate limiters. Each route pairs a 'client' limiter with a 'socket' limiter so spoofed
+  // X-Forwarded-For headers cannot lift the per-connection ceiling.
+  const apiLimiter = createRateLimiter(600, 60_000, { skipPaths: new Set(['/health', '/translate']) });
+  const apiSocketLimiter = createRateLimiter(3000, 60_000, { kind: 'socket', skipPaths: new Set(['/health', '/translate']) });
+  const translateLimiter = createRateLimiter(60, 60_000);
+  const translateSocketLimiter = createRateLimiter(300, 60_000, { kind: 'socket' });
+  const authLimiter = createRateLimiter(30, 15 * 60_000);
+  const authSocketLimiter = createRateLimiter(60, 15 * 60_000, { kind: 'socket' });
+  const assistantLimiter = createRateLimiter(20, 60_000);
+  const assistantSocketLimiter = createRateLimiter(120, 60_000, { kind: 'socket' });
+  const submissionLimiter = createRateLimiter(15, 60 * 60_000);
+  const submissionSocketLimiter = createRateLimiter(60, 60 * 60_000, { kind: 'socket' });
+  const quizLimiter = createRateLimiter(30, 60_000);
+  const quizSocketLimiter = createRateLimiter(120, 60_000, { kind: 'socket' });
+
+  // Dev-only password-reset capture inbox must be explicitly opted into and never runs in production.
+  const devInboxEnabled =
+    process.env.NODE_ENV !== 'production' && process.env.DEV_INBOX_ENABLED === 'true';
 
   // Liveness health check
   app.get('/health', (_req, res) => {
@@ -304,7 +477,13 @@ export async function createApp(customStore?: AppStore) {
 
   const api = express.Router();
   api.use(apiLimiter);
+  api.use(apiSocketLimiter);
   api.use(csrfGuard);
+  // Auth responses carry tokens/emails; never allow caching.
+  api.use('/auth', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   api.get('/health', (_req, res) => {
     const publicCams = store.getPublicCameras();
@@ -345,21 +524,31 @@ export async function createApp(customStore?: AppStore) {
     res.json({ adminClaimed: store.hasAdmin() });
   });
 
-  api.post('/auth/admin-bootstrap', authLimiter, async (req, res, next) => {
+  // Guards against two concurrent bootstrap requests both passing the "no admin yet" check
+  // while the (slow) scrypt hash is being computed — only one caller may ever claim the admin seat.
+  let adminBootstrapInFlight = false;
+
+  api.post('/auth/admin-bootstrap', authLimiter, authSocketLimiter, async (req, res, next) => {
+    if (store.hasAdmin() || adminBootstrapInFlight) {
+      return next(new AppError(409, 'CONFLICT', 'Administrator account is already configured.'));
+    }
+    adminBootstrapInFlight = true;
     try {
-      if (store.hasAdmin()) {
-        throw new AppError(409, 'CONFLICT', 'Administrator account is already configured.');
-      }
       const input = parseBody(adminBootstrapSchema, req.body);
       const email = input.email.toLowerCase();
       if ([...store.users.values()].some((u) => u.email === email)) {
         throw new AppError(409, 'CONFLICT', 'Email is already registered.');
       }
+      const passwordHash = await hashPassword(input.password);
+      // Re-check after the await: another request or an env-seeded admin may have won the race.
+      if (store.hasAdmin()) {
+        throw new AppError(409, 'CONFLICT', 'Administrator account is already configured.');
+      }
       const id = `usr-${crypto.randomUUID().slice(0, 10)}`;
       const user: StoredUser = {
         id,
         email,
-        passwordHash: await hashPassword(input.password),
+        passwordHash,
         displayName: input.displayName || 'Lead Curator',
         role: 'SUPER_ADMIN',
         preferredLanguage: 'en',
@@ -377,15 +566,27 @@ export async function createApp(customStore?: AppStore) {
         ipHash: hashIp(req.ip),
       });
       res.status(201).json({ user: store.toUserDTO(user), token });
+      return;
     } catch (err) {
-      next(err);
+      return next(err);
+    } finally {
+      adminBootstrapInFlight = false;
     }
   });
 
-  api.post('/auth/register', authLimiter, async (req, res, next) => {
+  api.post('/auth/register', authLimiter, authSocketLimiter, async (req, res, next) => {
+    let reservedEmail: string | null = null;
     try {
       const input = parseBody(registerSchema, req.body);
       const email = input.email.toLowerCase();
+      // Reserve the email synchronously before the async hash so concurrent registrations
+      // for the same address cannot both succeed.
+      if (pendingRegistrations.has(email) || [...store.users.values()].some((u) => u.email === email)) {
+        throw new AppError(409, 'CONFLICT', 'An account with this email already exists.');
+      }
+      pendingRegistrations.add(email);
+      reservedEmail = email;
+      const passwordHash = await hashPassword(input.password);
       if ([...store.users.values()].some((u) => u.email === email)) {
         throw new AppError(409, 'CONFLICT', 'An account with this email already exists.');
       }
@@ -393,7 +594,7 @@ export async function createApp(customStore?: AppStore) {
       const user: StoredUser = {
         id,
         email,
-        passwordHash: await hashPassword(input.password),
+        passwordHash,
         displayName: input.displayName || email.split('@')[0],
         role: 'USER',
         preferredLanguage: input.preferredLanguage ?? 'en',
@@ -412,22 +613,32 @@ export async function createApp(customStore?: AppStore) {
       res.status(201).json({ user: store.toUserDTO(user), token });
     } catch (err) {
       next(err);
+    } finally {
+      if (reservedEmail) pendingRegistrations.delete(reservedEmail);
     }
   });
 
-  api.post('/auth/login', authLimiter, async (req, res, next) => {
+  api.post('/auth/login', authLimiter, authSocketLimiter, async (req, res, next) => {
     try {
       const input = parseBody(loginSchema, req.body);
       const email = input.email.toLowerCase();
+      const retryAfter = loginThrottle.retryAfterSeconds(email);
+      if (retryAfter > 0) {
+        res.setHeader('Retry-After', String(retryAfter));
+        throw new AppError(429, 'RATE_LIMITED', 'Too many failed sign-in attempts. Please try again later.');
+      }
       const user = [...store.users.values()].find((u) => u.email === email);
       if (!user) {
         await verifyDummyPassword(input.password); // Constant-time anti-enumeration
+        loginThrottle.recordFailure(email);
         throw new AppError(401, 'UNAUTHENTICATED', 'Invalid email or password');
       }
       const ok = await verifyPassword(input.password, user.passwordHash);
       if (!ok) {
+        loginThrottle.recordFailure(email);
         throw new AppError(401, 'UNAUTHENTICATED', 'Invalid email or password');
       }
+      loginThrottle.clear(email);
       const token = issueSession(res, req, user.id);
       store.writeAudit({
         actorId: user.id,
@@ -444,7 +655,7 @@ export async function createApp(customStore?: AppStore) {
   });
 
   api.post('/auth/logout', (req, res) => {
-    if (req.sessionId) store.sessions.delete(req.sessionId);
+    if (req.sessionId) revokeSession(req.sessionId);
     if (req.user) {
       store.writeAudit({
         actorId: req.user.id,
@@ -483,11 +694,7 @@ export async function createApp(customStore?: AppStore) {
         throw new AppError(400, 'BAD_REQUEST', 'Current password is incorrect.');
       }
       user.passwordHash = await hashPassword(input.newPassword);
-      for (const [id, sess] of store.sessions.entries()) {
-        if (sess.userId === user.id && id !== req.sessionId) {
-          store.sessions.delete(id);
-        }
-      }
+      revokeUserSessions(user.id, req.sessionId);
       store.writeAudit({
         actorId: user.id,
         actorEmail: user.email,
@@ -502,7 +709,7 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
-  api.post('/auth/forgot-password', authLimiter, (req, res, next) => {
+  api.post('/auth/forgot-password', authLimiter, authSocketLimiter, (req, res, next) => {
     try {
       const input = parseBody(forgotPasswordSchema, req.body);
       const email = input.email.toLowerCase();
@@ -522,7 +729,7 @@ export async function createApp(customStore?: AppStore) {
           usedAt: null,
           createdAt: new Date().toISOString(),
         });
-        if (process.env.NODE_ENV !== 'production') {
+        if (devInboxEnabled) {
           store.devInbox.unshift({
             id: `mail-${crypto.randomUUID().slice(0, 8)}`,
             to: user.email,
@@ -549,9 +756,9 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
-  // Non-production mail capture inbox for testing password reset flows locally
+  // Explicit opt-in local mail capture inbox for testing password reset flows (DEV_INBOX_ENABLED=true).
   api.get('/auth/dev-inbox', (req, res, next) => {
-    if (process.env.NODE_ENV === 'production') {
+    if (!devInboxEnabled) {
       return next(new AppError(404, 'NOT_FOUND', 'Not found'));
     }
     const email = typeof req.query.email === 'string' ? req.query.email.toLowerCase() : undefined;
@@ -559,7 +766,7 @@ export async function createApp(customStore?: AppStore) {
     return res.json({ messages: items.slice(0, 5) });
   });
 
-  api.post('/auth/reset-password', authLimiter, async (req, res, next) => {
+  api.post('/auth/reset-password', authLimiter, authSocketLimiter, async (req, res, next) => {
     try {
       const input = parseBody(resetPasswordSchema, req.body);
       const tokenHash = sha256Hex(input.token);
@@ -571,9 +778,8 @@ export async function createApp(customStore?: AppStore) {
       if (!user) throw new AppError(400, 'BAD_REQUEST', 'Invalid reset token.');
       rt.usedAt = new Date().toISOString();
       user.passwordHash = await hashPassword(input.newPassword);
-      for (const [id, sess] of store.sessions.entries()) {
-        if (sess.userId === user.id) store.sessions.delete(id);
-      }
+      store.resetTokens.delete(rt.id);
+      revokeUserSessions(user.id);
       store.writeAudit({
         actorId: user.id,
         actorEmail: user.email,
@@ -630,9 +836,7 @@ export async function createApp(customStore?: AppStore) {
         ipHash: hashIp(req.ip),
       });
       store.users.delete(user.id);
-      for (const [id, sess] of store.sessions.entries()) {
-        if (sess.userId === user.id) store.sessions.delete(id);
-      }
+      revokeUserSessions(user.id);
       for (let i = store.bookmarks.length - 1; i >= 0; i -= 1) {
         if (store.bookmarks[i].userId === user.id) store.bookmarks.splice(i, 1);
       }
@@ -641,6 +845,21 @@ export async function createApp(customStore?: AppStore) {
       }
       for (const [id, s] of store.submissions.entries()) {
         if (s.userId === user.id) store.submissions.delete(id);
+      }
+      for (const [id, t] of store.resetTokens.entries()) {
+        if (t.userId === user.id) store.resetTokens.delete(id);
+      }
+      for (let i = store.quizResults.length - 1; i >= 0; i -= 1) {
+        if (store.quizResults[i].userId === user.id) store.quizResults.splice(i, 1);
+      }
+      for (let i = store.userAchievements.length - 1; i >= 0; i -= 1) {
+        if (store.userAchievements[i].userId === user.id) store.userAchievements.splice(i, 1);
+      }
+      for (let i = store.notifications.length - 1; i >= 0; i -= 1) {
+        if (store.notifications[i].userId === user.id) store.notifications.splice(i, 1);
+      }
+      for (let i = store.devInbox.length - 1; i >= 0; i -= 1) {
+        if (store.devInbox[i].to === user.email) store.devInbox.splice(i, 1);
       }
       clearSessionCookie(res);
       res.status(204).end();
@@ -1286,7 +1505,7 @@ export async function createApp(customStore?: AppStore) {
     }
   });
 
-  api.post('/translate', translateLimiter, async (req, res, next) => {
+  api.post('/translate', translateLimiter, translateSocketLimiter, async (req, res, next) => {
     try {
       const body = req.body as { texts?: unknown; targetLang?: unknown };
       const targetLang = parseLang(body?.targetLang);
@@ -1359,7 +1578,7 @@ export async function createApp(customStore?: AppStore) {
     });
   });
 
-  api.post('/assistant/ask', assistantLimiter, async (req, res, next) => {
+  api.post('/assistant/ask', assistantLimiter, assistantSocketLimiter, async (req, res, next) => {
     try {
       const input = parseBody(assistantAskSchema, req.body);
       const answer = await askAssistant(store, input);
@@ -1518,7 +1737,7 @@ export async function createApp(customStore?: AppStore) {
     });
   });
 
-  api.post('/quizzes/:id/submit', (req, res, next) => {
+  api.post('/quizzes/:id/submit', quizLimiter, quizSocketLimiter, (req, res, next) => {
     try {
       const q = store.quizzes.get(String(req.params.id));
       if (!q) throw new AppError(404, 'NOT_FOUND', 'Quiz not found.');
@@ -1552,6 +1771,10 @@ export async function createApp(customStore?: AppStore) {
           answers,
           completedAt: new Date().toISOString(),
         });
+        // Keep the in-memory result store bounded under sustained submissions.
+        if (store.quizResults.length > 20_000) {
+          store.quizResults.splice(0, store.quizResults.length - 20_000);
+        }
         store.evaluateAchievements(req.user.id);
       }
       res.json({ quizId: q.id, score, total: q.questions.length, review });
@@ -1632,11 +1855,20 @@ export async function createApp(customStore?: AppStore) {
   });
 
   // ===== SUBMISSIONS =====
-  api.post('/submissions', requireAuth, submissionLimiter, (req, res, next) => {
+  api.post('/submissions', requireAuth, submissionLimiter, submissionSocketLimiter, (req, res, next) => {
     try {
       const input = parseBody(submissionCreateSchema, req.body);
       if (input.locationId && !store.findLocationByKey(input.locationId)) {
         throw new AppError(400, 'BAD_REQUEST', 'Referenced location does not exist.');
+      }
+      const pendingForUser = [...store.submissions.values()].filter(
+        (s) => s.userId === req.user!.id && s.status === 'PENDING',
+      ).length;
+      if (pendingForUser >= 25) {
+        throw new AppError(429, 'RATE_LIMITED', 'You already have 25 submissions awaiting review.');
+      }
+      if (store.submissions.size >= 10_000) {
+        throw new AppError(429, 'RATE_LIMITED', 'Submission queue is currently full. Please try again later.');
       }
       const id = `sub-${crypto.randomUUID().slice(0, 10)}`;
       const loc = input.locationId ? store.findLocationByKey(input.locationId) : undefined;
@@ -1683,6 +1915,10 @@ export async function createApp(customStore?: AppStore) {
 
   // ===== ADMIN AREA =====
   const admin = express.Router();
+  admin.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   admin.use(requireRole(ADMIN_ROLES));
 
   admin.get('/stats', (_req, res) => {
@@ -2236,6 +2472,13 @@ export async function createApp(customStore?: AppStore) {
     if (!(ROLES as readonly string[]).includes(nextRole)) {
       return next(new AppError(400, 'BAD_REQUEST', 'Invalid role.'));
     }
+    // Never allow the platform to be left without a SUPER_ADMIN (lockout / denial of service).
+    if (target.role === 'SUPER_ADMIN' && nextRole !== 'SUPER_ADMIN') {
+      const superAdmins = [...store.users.values()].filter((u) => u.role === 'SUPER_ADMIN').length;
+      if (superAdmins <= 1) {
+        return next(new AppError(400, 'BAD_REQUEST', 'Cannot demote the last remaining SUPER_ADMIN.'));
+      }
+    }
     target.role = nextRole as Role;
     store.writeAudit({
       actorId: req.user!.id,
@@ -2276,17 +2519,29 @@ export async function createApp(customStore?: AppStore) {
         },
       });
     }
-    if (
-      err instanceof SyntaxError &&
-      'status' in err &&
-      (err as { status?: number }).status === 400
-    ) {
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
       return res.status(400).json({
         error: {
           code: 'BAD_REQUEST',
           message: 'Malformed JSON request body.',
         },
       });
+    }
+    // Client errors raised by body-parser/Express middleware (oversized body, bad charset, etc.)
+    // are safe to report as 4xx instead of masking them as 500s.
+    if (err && typeof err === 'object' && 'status' in err) {
+      const status = Number((err as { status?: unknown }).status);
+      if (Number.isInteger(status) && status >= 400 && status < 500) {
+        const code =
+          status === 413 ? 'PAYLOAD_TOO_LARGE' : status === 415 ? 'UNSUPPORTED_MEDIA_TYPE' : 'BAD_REQUEST';
+        const message =
+          status === 413
+            ? 'Request body is too large (maximum 64 KB).'
+            : status === 415
+              ? 'Unsupported request encoding or content type.'
+              : 'Invalid request.';
+        return res.status(status).json({ error: { code, message } });
+      }
     }
     console.error('[HeritageAR] Unexpected server error:', err instanceof Error ? err.message : 'unknown');
     return res.status(500).json({

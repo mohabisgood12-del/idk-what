@@ -59,7 +59,33 @@ var LANGUAGES = [
   "sv",
   "th",
   "he",
-  "ur"
+  "ur",
+  "bn",
+  "pa",
+  "ta",
+  "te",
+  "mr",
+  "gu",
+  "kn",
+  "ml",
+  "sw",
+  "am",
+  "yo",
+  "ha",
+  "af",
+  "ms",
+  "tl",
+  "ro",
+  "cs",
+  "hu",
+  "sk",
+  "bg",
+  "sr",
+  "hr",
+  "da",
+  "no",
+  "fi",
+  "ca"
 ];
 var VERIFICATION_STATUSES = [
   "VERIFIED",
@@ -174,14 +200,16 @@ var deleteAccountSchema = z.object({
 });
 var assistantAskSchema = z.object({
   locationId: z.string().trim().max(120).optional().nullable(),
-  question: z.string().trim().min(2).max(500),
+  question: z.string().trim().min(2).max(800),
   language: z.enum(LANGUAGES).optional(),
+  model: z.string().trim().max(80).optional(),
+  webSearch: z.boolean().optional().default(true),
   history: z.array(
     z.object({
       role: z.enum(["user", "assistant"]),
-      content: z.string().max(1e3)
+      content: z.string().max(1500)
     })
-  ).max(6).optional()
+  ).max(8).optional()
 });
 var submissionCreateSchema = z.object({
   locationId: z.string().trim().max(120).optional().nullable(),
@@ -7868,8 +7896,10 @@ function createStore() {
   }
   function getAuditLogs(options) {
     const filtered = options.action ? auditLogs.filter((l) => l.action.toLowerCase().includes(options.action.toLowerCase())) : auditLogs;
-    const offset = Math.max(0, options.offset ?? 0);
-    const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+    const rawOffset = Number(options.offset);
+    const rawLimit = Number(options.limit);
+    const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0);
+    const limit = Math.min(200, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
     return {
       total: filtered.length,
       logs: filtered.slice(offset, offset + limit)
@@ -7941,981 +7971,700 @@ function formatZodError(err) {
   return fieldErrors;
 }
 
-// server/services/assistant.ts
-var STOP_WORDS = /* @__PURE__ */ new Set([
-  "the",
-  "and",
-  "for",
-  "with",
-  "about",
-  "what",
-  "when",
-  "where",
-  "who",
-  "why",
-  "how",
-  "was",
-  "were",
-  "are",
-  "is",
-  "in",
-  "on",
-  "at",
-  "of",
-  "to",
-  "from",
-  "tell",
-  "me",
-  "this",
-  "that",
-  "does",
-  "did",
-  "can",
-  "has",
-  "have",
-  "which",
-  "many",
-  "nedir",
-  "ne",
-  "zaman",
-  "nerede",
-  "kim",
-  "nasil",
-  "ve",
-  "ile",
-  "bir",
-  "bu",
-  "hakkinda"
-]);
-function detectLanguage(question, explicit) {
-  if (explicit) return explicit;
-  if (/[\u0590-\u05FF]/.test(question)) return "he";
-  if (/[\u0600-\u06FF]/.test(question)) {
-    if (/[پچژگک]/.test(question)) return "fa";
-    if (/[ٹڈڑںےھ]/.test(question)) return "ur";
-    return "ar";
-  }
-  if (/[\u0900-\u097F]/.test(question)) return "hi";
-  if (/[\u0E00-\u0E7F]/.test(question)) return "th";
-  if (/[\u3040-\u30FF]/.test(question)) return "ja";
-  if (/[\uAC00-\uD7AF]/.test(question)) return "ko";
-  if (/[\u4E00-\u9FFF]/.test(question)) return "zh";
-  if (/[\u0370-\u03FF]/.test(question)) return "el";
-  if (/[\u0400-\u04FF]/.test(question)) {
-    if (/[іїєґІЇЄҐ]/.test(question)) return "uk";
-    return "ru";
-  }
-  if (/[ğüşöçıİĞÜŞÖÇ]|\b(nedir|nerede|zaman|cami|kale|saray|tarih|nasıl)\b/i.test(question)) {
-    return "tr";
-  }
-  return "en";
-}
-function findNamedLocations(question, store) {
-  const tokens = normalizeTurkish(question).split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-  const candidateQueries = [question];
-  for (let len = Math.min(4, tokens.length); len >= 1; len -= 1) {
-    for (let i = 0; i <= tokens.length - len; i += 1) {
-      candidateQueries.push(tokens.slice(i, i + len).join(" "));
-    }
-  }
-  const scoreMap = /* @__PURE__ */ new Map();
-  for (const q of candidateQueries.slice(0, 18)) {
-    const res = store.searchLocations(q);
-    for (const item of res.results.slice(0, 5)) {
-      const prev = scoreMap.get(item.id) ?? 0;
-      if (item.score > prev) scoreMap.set(item.id, item.score);
-    }
-  }
-  const ranked = [...scoreMap.entries()].sort((a, b) => b[1] - a[1]).map(([id, score]) => ({ loc: store.locations.get(id), score })).filter((x) => Boolean(x.loc) && !x.loc.quarantine && x.score >= 58);
-  const best = ranked[0]?.loc ?? null;
-  const suggestions = ranked.slice(0, 3).map((r) => ({
-    id: r.loc.id,
-    slug: r.loc.slug,
-    name: r.loc.officialName
-  }));
-  return { best, suggestions };
-}
-function extractPassages(loc, store, lang) {
-  const trans = loc.translations[lang] ?? loc.translations.en;
-  const passages = [
-    {
-      text: `${trans.name} (${loc.constructionDateText}, ${loc.city}): ${trans.description}`,
-      sourceIds: loc.claims.map((c) => c.sourceId),
-      label: "Overview"
-    },
-    {
-      text: `Historical significance: ${trans.historicalSignificance}`,
-      sourceIds: loc.claims.map((c) => c.sourceId),
-      label: "Significance"
-    },
-    {
-      text: `Present condition: ${loc.currentCondition}. Visitor note: ${loc.presentInfo.visitorInfo}`,
-      sourceIds: [],
-      label: "Present status"
-    }
-  ];
-  for (const ev of loc.events) {
-    passages.push({
-      text: `${ev.title} (${ev.startYear ?? "?"}${ev.endYear && ev.endYear !== ev.startYear ? `\u2013${ev.endYear}` : ""}): ${ev.description} [verification: ${ev.verificationStatus}]`,
-      sourceIds: [ev.sourceId],
-      label: "Timeline"
-    });
-  }
-  for (const cl of loc.claims) {
-    if (cl.verificationStatus === "REJECTED") continue;
-    passages.push({
-      text: `${cl.text} [verification: ${cl.verificationStatus}]`,
-      sourceIds: [cl.sourceId],
-      label: "Claim"
-    });
-  }
-  const allCitations = [];
-  const seenUrls = /* @__PURE__ */ new Set();
-  const addSource = (id) => {
-    const s = store.sources.get(id);
-    if (!s || seenUrls.has(s.id)) return;
-    seenUrls.add(s.id);
-    allCitations.push({ label: s.title, url: s.url, sourceName: s.publisher });
-  };
-  for (const p of passages) p.sourceIds.forEach(addSource);
-  if (allCitations.length === 0 && loc.wikipediaUrl) {
-    allCitations.push({ label: loc.officialName, url: loc.wikipediaUrl, sourceName: "Wikipedia" });
-  }
-  return { passages, allCitations };
-}
-var NO_MATCH_MSG = {
-  en: "No matching historical location was found in the HeritageAR database for this question. Try naming a site directly (for example: Hagia Sophia, Galata Tower, Rumeli Fortress, or Colosseum) or browsing the Atlas.",
-  tr: "Veritaban\u0131m\u0131zda bu soruyla e\u015Fle\u015Fen bir tarih\xEE mek\xE2n bulunamad\u0131. L\xFCtfen bir yer ad\u0131 belirtin (\xF6r. Ayasofya, Galata Kulesi, Selimiye) veya Atlas aramas\u0131n\u0131 kullan\u0131n.",
-  ar: "\u0644\u0645 \u064A\u064F\u0639\u062B\u0631 \u0639\u0644\u0649 \u0645\u0639\u0644\u0645 \u062A\u0627\u0631\u064A\u062E\u064A \u0645\u0637\u0627\u0628\u0642 \u0641\u064A \u0642\u0627\u0639\u062F\u0629 \u0628\u064A\u0627\u0646\u0627\u062A HeritageAR. \u064A\u064F\u0631\u062C\u0649 \u0630\u0643\u0631 \u0627\u0633\u0645 \u0645\u0648\u0642\u0639 \u0645\u062D\u062F\u062F (\u0645\u062B\u0644 \u0622\u064A\u0627 \u0635\u0648\u0641\u064A\u0627 \u0623\u0648 \u0628\u0631\u062C \u063A\u0644\u0637\u0629 \u0623\u0648 \u0627\u0644\u0643\u0648\u0644\u0648\u0633\u064A\u0648\u0645).",
-  es: "No se encontr\xF3 ning\xFAn lugar hist\xF3rico coincidente en HeritageAR. Prueba nombrando un monumento directamente (p. ej. Santa Sof\xEDa, Coliseo o Giza).",
-  fr: "Aucun site historique correspondant n\u2019a \xE9t\xE9 trouv\xE9 dans HeritageAR. Essayez de nommer un monument (ex. Sainte-Sophie, Colis\xE9e ou Gizeh).",
-  de: "In HeritageAR wurde kein passender historischer Ort gefunden. Nennen Sie einen Ort direkt (z. B. Hagia Sophia, Kolosseum oder Gizeh).",
-  it: "Nessun luogo storico corrispondente trovato in HeritageAR. Prova a nominare un monumento (es. Santa Sofia, Colosseo o Giza).",
-  pt: "Nenhum local hist\xF3rico correspondente foi encontrado no HeritageAR. Tente citar um monumento diretamente (ex. Santa Sofia, Coliseu ou Giz\xE9).",
-  ru: "\u0412 \u0431\u0430\u0437\u0435 \u0434\u0430\u043D\u043D\u044B\u0445 HeritageAR \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0435\u0433\u043E \u043C\u0435\u0441\u0442\u0430. \u0423\u043A\u0430\u0436\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u043F\u0430\u043C\u044F\u0442\u043D\u0438\u043A\u0430 (\u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440: \u0410\u0439\u044F-\u0421\u043E\u0444\u0438\u044F, \u041A\u043E\u043B\u0438\u0437\u0435\u0439 \u0438\u043B\u0438 \u0413\u0438\u0437\u0430).",
-  zh: "\u5728 HeritageAR \u6570\u636E\u5E93\u4E2D\u672A\u627E\u5230\u5339\u914D\u7684\u5386\u53F2\u5730\u70B9\u3002\u8BF7\u76F4\u63A5\u8F93\u5165\u53E4\u8FF9\u540D\u79F0\uFF08\u4F8B\u5982\uFF1A\u5723\u7D22\u83F2\u4E9A\u5927\u6559\u5802\u3001\u7F57\u9A6C\u6597\u517D\u573A\u6216\u5409\u8428\uFF09\u3002",
-  ja: "HeritageAR \u306E\u30C7\u30FC\u30BF\u30D9\u30FC\u30B9\u3067\u4E00\u81F4\u3059\u308B\u53F2\u8DE1\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u65BD\u8A2D\u540D\uFF08\u4F8B\uFF1A\u30A2\u30E4\u30BD\u30D5\u30A3\u30A2\u3001\u30B3\u30ED\u30C3\u30BB\u30AA\u3001\u30AE\u30B6\uFF09\u3092\u76F4\u63A5\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
-  ko: "HeritageAR \uB370\uC774\uD130\uBCA0\uC774\uC2A4\uC5D0\uC11C \uC77C\uCE58\uD558\uB294 \uC720\uC801\uC9C0\uB97C \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uC720\uC801 \uC774\uB984(\uC608: \uD558\uAE30\uC544 \uC18C\uD53C\uC544, \uCF5C\uB85C\uC138\uC6C0, \uAE30\uC790)\uC744 \uC9C1\uC811 \uC785\uB825\uD574 \uBCF4\uC138\uC694.",
-  hi: "HeritageAR \u0921\u0947\u091F\u093E\u092C\u0947\u0938 \u092E\u0947\u0902 \u0907\u0938 \u092A\u094D\u0930\u0936\u094D\u0928 \u0938\u0947 \u092E\u0947\u0932 \u0916\u093E\u0928\u0947 \u0935\u093E\u0932\u093E \u0915\u094B\u0908 \u0938\u094D\u0925\u093E\u0928 \u0928\u0939\u0940\u0902 \u092E\u093F\u0932\u093E\u0964 \u0915\u093F\u0938\u0940 \u0938\u094D\u092E\u093E\u0930\u0915 \u0915\u093E \u0928\u093E\u092E \u0932\u093F\u0916\u0947\u0902 (\u091C\u0948\u0938\u0947 \u0939\u093E\u0917\u093F\u092F\u093E \u0938\u094B\u092B\u093F\u092F\u093E, \u0915\u094B\u0932\u094B\u0938\u093F\u092F\u092E)\u0964",
-  fa: "\u0645\u06A9\u0627\u0646 \u062A\u0627\u0631\u06CC\u062E\u06CC \u0645\u0637\u0627\u0628\u0642\u06CC \u062F\u0631 \u067E\u0627\u06CC\u06AF\u0627\u0647 \u062F\u0627\u062F\u0647 HeritageAR \u06CC\u0627\u0641\u062A \u0646\u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0646\u0627\u0645 \u06CC\u06A9 \u0628\u0646\u0627 \u0631\u0627 \u0645\u0633\u062A\u0642\u06CC\u0645\u0627\u064B \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F (\u0645\u062B\u0644\u0627\u064B \u0627\u06CC\u0627\u0635\u0648\u0641\u06CC\u0647 \u06CC\u0627 \u06A9\u0648\u0644\u0648\u0633\u0626\u0648\u0645).",
-  id: "Tidak ditemukan lokasi bersejarah yang cocok di database HeritageAR. Coba sebutkan nama monumen secara langsung.",
-  vi: "Kh\xF4ng t\xECm th\u1EA5y \u0111\u1ECBa \u0111i\u1EC3m l\u1ECBch s\u1EED ph\xF9 h\u1EE3p trong HeritageAR. H\xE3y nh\u1EADp tr\u1EF1c ti\u1EBFp t\xEAn di t\xEDch.",
-  nl: "Geen overeenkomende historische locatie gevonden in HeritageAR. Noem een monument direct (bijv. Hagia Sophia of Colosseum).",
-  pl: "Nie znaleziono pasuj\u0105cego obiektu historycznego w bazie HeritageAR. Podaj nazw\u0119 zabytku bezpo\u015Brednio.",
-  uk: "\u0423 \u0431\u0430\u0437\u0456 \u0434\u0430\u043D\u0438\u0445 HeritageAR \u043D\u0435 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u043E \u0432\u0456\u0434\u043F\u043E\u0432\u0456\u0434\u043D\u043E\u0457 \u043F\u0430\u043C\u2019\u044F\u0442\u043A\u0438. \u0412\u043A\u0430\u0436\u0456\u0442\u044C \u043D\u0430\u0437\u0432\u0443 \u043E\u0431\u2019\u0454\u043A\u0442\u0430 \u043D\u0430\u043F\u0440\u044F\u043C\u0443.",
-  el: "\u0394\u03B5\u03BD \u03B2\u03C1\u03AD\u03B8\u03B7\u03BA\u03B5 \u03B1\u03BD\u03C4\u03AF\u03C3\u03C4\u03BF\u03B9\u03C7\u03BF \u03B9\u03C3\u03C4\u03BF\u03C1\u03B9\u03BA\u03CC \u03BC\u03BD\u03B7\u03BC\u03B5\u03AF\u03BF \u03C3\u03C4\u03B7 \u03B2\u03AC\u03C3\u03B7 HeritageAR. \u0394\u03BF\u03BA\u03B9\u03BC\u03AC\u03C3\u03C4\u03B5 \u03BD\u03B1 \u03B3\u03C1\u03AC\u03C8\u03B5\u03C4\u03B5 \u03B1\u03C0\u03B5\u03C5\u03B8\u03B5\u03AF\u03B1\u03C2 \u03C4\u03BF \u03CC\u03BD\u03BF\u03BC\u03B1 \u03B5\u03BD\u03CC\u03C2 \u03BC\u03BD\u03B7\u03BC\u03B5\u03AF\u03BF\u03C5.",
-  sv: "Ingen matchande historisk plats hittades i HeritageAR. F\xF6rs\xF6k att ange ett monumentnamn direkt.",
-  th: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E2A\u0E16\u0E32\u0E19\u0E17\u0E35\u0E48\u0E17\u0E32\u0E07\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E28\u0E32\u0E2A\u0E15\u0E23\u0E4C\u0E17\u0E35\u0E48\u0E15\u0E23\u0E07\u0E01\u0E31\u0E19\u0E43\u0E19\u0E10\u0E32\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25 HeritageAR \u0E25\u0E2D\u0E07\u0E23\u0E30\u0E1A\u0E38\u0E0A\u0E37\u0E48\u0E2D\u0E2A\u0E16\u0E32\u0E19\u0E17\u0E35\u0E48\u0E42\u0E14\u0E22\u0E15\u0E23\u0E07",
-  he: "\u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0 \u05D0\u05EA\u05E8 \u05D4\u05D9\u05E1\u05D8\u05D5\u05E8\u05D9 \u05EA\u05D5\u05D0\u05DD \u05D1\u05DE\u05E1\u05D3 \u05D4\u05E0\u05EA\u05D5\u05E0\u05D9\u05DD \u05E9\u05DC HeritageAR. \u05E0\u05E1\u05D4 \u05DC\u05E6\u05D9\u05D9\u05DF \u05E9\u05DD \u05D0\u05EA\u05E8 \u05D9\u05E9\u05D9\u05E8\u05D5\u05EA.",
-  ur: "HeritageAR \u0688\u06CC\u0679\u0627 \u0628\u06CC\u0633 \u0645\u06CC\u06BA \u06A9\u0648\u0626\u06CC \u0645\u0645\u0627\u062B\u0644 \u062A\u0627\u0631\u06CC\u062E\u06CC \u0645\u0642\u0627\u0645 \u0646\u06C1\u06CC\u06BA \u0645\u0644\u0627\u06D4 \u0628\u0631\u0627\u06C1 \u06A9\u0631\u0645 \u06A9\u0633\u06CC \u06CC\u0627\u062F\u06AF\u0627\u0631 \u06A9\u0627 \u0646\u0627\u0645 \u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u0644\u06A9\u06BE\u06CC\u06BA\u06D4"
-};
-var HEADER_TPL = {
-  en: (n) => `From verified HeritageAR records (${n}):`,
-  tr: (n) => `Kay\u0131tl\u0131 HeritageAR kaynaklar\u0131na g\xF6re (${n}):`,
-  ar: (n) => `\u0627\u0633\u062A\u0646\u0627\u062F\u0627\u064B \u0625\u0644\u0649 \u0633\u062C\u0644\u0627\u062A HeritageAR \u0627\u0644\u0645\u0648\u062B\u0642\u0629 (${n}):`,
-  es: (n) => `Seg\xFAn los registros verificados de HeritageAR (${n}):`,
-  fr: (n) => `Selon les archives v\xE9rifi\xE9es de HeritageAR (${n}) :`,
-  de: (n) => `Laut verifizierten HeritageAR-Aufzeichnungen (${n}):`,
-  it: (n) => `Secondo i registri verificati di HeritageAR (${n}):`,
-  pt: (n) => `De acordo com os registros verificados do HeritageAR (${n}):`,
-  ru: (n) => `\u041F\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u043C \u0437\u0430\u043F\u0438\u0441\u044F\u043C HeritageAR (${n}):`,
-  zh: (n) => `\u6839\u636E HeritageAR \u6838\u5B9E\u8BB0\u5F55\uFF08${n}\uFF09\uFF1A`,
-  ja: (n) => `HeritageAR \u306E\u78BA\u8A8D\u6E08\u307F\u8A18\u9332\u3088\u308A\uFF08${n}\uFF09\uFF1A`,
-  ko: (n) => `\uAC80\uC99D\uB41C HeritageAR \uAE30\uB85D \uAE30\uC900 (${n}):`,
-  hi: (n) => `\u0938\u0924\u094D\u092F\u093E\u092A\u093F\u0924 HeritageAR \u0905\u092D\u093F\u0932\u0947\u0916\u094B\u0902 \u0915\u0947 \u0905\u0928\u0941\u0938\u093E\u0930 (${n}):`,
-  fa: (n) => `\u0628\u0631 \u0627\u0633\u0627\u0633 \u0627\u0633\u0646\u0627\u062F \u062A\u0627\u06CC\u06CC\u062F\u0634\u062F\u0647 HeritageAR (${n}):`,
-  id: (n) => `Berdasarkan catatan terverifikasi HeritageAR (${n}):`,
-  vi: (n) => `Theo h\u1ED3 s\u01A1 \u0111\xE3 x\xE1c minh c\u1EE7a HeritageAR (${n}):`,
-  nl: (n) => `Volgens geverifieerde HeritageAR-gegevens (${n}):`,
-  pl: (n) => `Na podstawie zweryfikowanych danych HeritageAR (${n}):`,
-  uk: (n) => `\u0417\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0435\u043D\u0438\u043C\u0438 \u0437\u0430\u043F\u0438\u0441\u0430\u043C\u0438 HeritageAR (${n}):`,
-  el: (n) => `\u0391\u03C0\u03CC \u03B5\u03C0\u03B1\u03BB\u03B7\u03B8\u03B5\u03C5\u03BC\u03AD\u03BD\u03B1 \u03B1\u03C1\u03C7\u03B5\u03AF\u03B1 HeritageAR (${n}):`,
-  sv: (n) => `Enligt verifierade HeritageAR-poster (${n}):`,
-  th: (n) => `\u0E08\u0E32\u0E01\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E17\u0E35\u0E48\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E41\u0E25\u0E49\u0E27\u0E02\u0E2D\u0E07 HeritageAR (${n}):`,
-  he: (n) => `\u05DE\u05EA\u05D5\u05DA \u05D4\u05E8\u05E9\u05D5\u05DE\u05D5\u05EA \u05D4\u05DE\u05D0\u05D5\u05DE\u05EA\u05D5\u05EA \u05E9\u05DC HeritageAR (${n}):`,
-  ur: (n) => `\u062A\u0635\u062F\u06CC\u0642 \u0634\u062F\u06C1 HeritageAR \u0631\u06CC\u06A9\u0627\u0631\u0688\u0632 \u06A9\u06D2 \u0645\u0637\u0627\u0628\u0642 (${n}):`
-};
-var FOOTER_TPL = {
-  en: "Assembled directly from database records (extractive fallback mode, no external model called).",
-  tr: "Not: Bu yan\u0131t haric\xEE bir yapay zek\xE2 modeli olmadan, do\u011Frudan veritaban\u0131 kay\u0131tlar\u0131ndan derlenmi\u015Ftir.",
-  ar: "\u0645\u0644\u0627\u062D\u0638\u0629: \u0623\u064F\u0639\u0650\u062F\u0651\u062A \u0647\u0630\u0647 \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0645\u0628\u0627\u0634\u0631\u0629\u064B \u0645\u0646 \u0633\u062C\u0644\u0627\u062A \u0642\u0627\u0639\u062F\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u062F\u0648\u0646 \u0646\u0645\u0648\u0630\u062C \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A \u062E\u0627\u0631\u062C\u064A.",
-  es: "Ensamblado directamente desde los registros verificados de la base de datos.",
-  fr: "Compil\xE9 directement \xE0 partir des archives de la base de donn\xE9es.",
-  de: "Direkt aus den verifizierten Datenbankeintr\xE4gen zusammengestellt.",
-  it: "Compilato direttamente dai registri verificati del database.",
-  pt: "Compilado diretamente a partir dos registros verificados do banco de dados.",
-  ru: "\u0421\u0444\u043E\u0440\u043C\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E \u0438\u0437 \u0437\u0430\u043F\u0438\u0441\u0435\u0439 \u0431\u0430\u0437\u044B \u0434\u0430\u043D\u043D\u044B\u0445.",
-  zh: "\u76F4\u63A5\u6574\u7406\u81EA\u6570\u636E\u5E93\u6743\u5A01\u8BB0\u5F55\u3002",
-  ja: "\u30C7\u30FC\u30BF\u30D9\u30FC\u30B9\u306E\u8A18\u9332\u304B\u3089\u76F4\u63A5\u69CB\u6210\u3055\u308C\u3066\u3044\u307E\u3059\u3002",
-  ko: "\uB370\uC774\uD130\uBCA0\uC774\uC2A4\uC758 \uAC80\uC99D\uB41C \uAE30\uB85D\uC5D0\uC11C \uC9C1\uC811 \uAD6C\uC131\uB418\uC5C8\uC2B5\uB2C8\uB2E4.",
-  hi: "\u0938\u0940\u0927\u0947 \u0921\u0947\u091F\u093E\u092C\u0947\u0938 \u0905\u092D\u093F\u0932\u0947\u0916\u094B\u0902 \u0938\u0947 \u0938\u0902\u0915\u0932\u093F\u0924\u0964",
-  fa: "\u0628\u0647\u200C\u0637\u0648\u0631 \u0645\u0633\u062A\u0642\u06CC\u0645 \u0627\u0632 \u0627\u0633\u0646\u0627\u062F \u067E\u0627\u06CC\u06AF\u0627\u0647 \u062F\u0627\u062F\u0647 \u06AF\u0631\u062F\u0622\u0648\u0631\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A.",
-  id: "Disusun langsung dari catatan terverifikasi di basis data.",
-  vi: "T\u1ED5ng h\u1EE3p tr\u1EF1c ti\u1EBFp t\u1EEB d\u1EEF li\u1EC7u \u0111\xE3 x\xE1c minh.",
-  nl: "Rechtstreeks samengesteld uit de geverifieerde databasegegevens.",
-  pl: "Opracowano bezpo\u015Brednio na podstawie zweryfikowanych rekord\xF3w bazy.",
-  uk: "\u0421\u0444\u043E\u0440\u043C\u043E\u0432\u0430\u043D\u043E \u0431\u0435\u0437\u043F\u043E\u0441\u0435\u0440\u0435\u0434\u043D\u044C\u043E \u0456\u0437 \u0437\u0430\u043F\u0438\u0441\u0456\u0432 \u0431\u0430\u0437\u0438 \u0434\u0430\u043D\u0438\u0445.",
-  el: "\u03A3\u03C5\u03BD\u03C4\u03AD\u03B8\u03B7\u03BA\u03B5 \u03B1\u03C0\u03B5\u03C5\u03B8\u03B5\u03AF\u03B1\u03C2 \u03B1\u03C0\u03CC \u03C4\u03B1 \u03B1\u03C1\u03C7\u03B5\u03AF\u03B1 \u03C4\u03B7\u03C2 \u03B2\u03AC\u03C3\u03B7\u03C2 \u03B4\u03B5\u03B4\u03BF\u03BC\u03AD\u03BD\u03C9\u03BD.",
-  sv: "Sammanst\xE4llt direkt fr\xE5n verifierade databasposter.",
-  th: "\u0E23\u0E27\u0E1A\u0E23\u0E27\u0E21\u0E42\u0E14\u0E22\u0E15\u0E23\u0E07\u0E08\u0E32\u0E01\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E17\u0E35\u0E48\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E41\u0E25\u0E49\u0E27\u0E43\u0E19\u0E10\u0E32\u0E19\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25",
-  he: "\u05D4\u05D5\u05E4\u05E7 \u05D9\u05E9\u05D9\u05E8\u05D5\u05EA \u05DE\u05E8\u05E9\u05D5\u05DE\u05D5\u05EA \u05DE\u05E1\u05D3 \u05D4\u05E0\u05EA\u05D5\u05E0\u05D9\u05DD \u05D4\u05DE\u05D0\u05D5\u05DE\u05EA\u05D5\u05EA.",
-  ur: "\u0628\u0631\u0627\u06C1 \u0631\u0627\u0633\u062A \u0688\u06CC\u0679\u0627 \u0628\u06CC\u0633 \u06A9\u06D2 \u062A\u0635\u062F\u06CC\u0642 \u0634\u062F\u06C1 \u0631\u06CC\u06A9\u0627\u0631\u0688\u0632 \u0633\u06D2 \u0645\u0631\u062A\u0628 \u06A9\u06CC\u0627 \u06AF\u06CC\u0627\u06D4"
-};
-function localizedNoMatch(lang) {
-  return NO_MATCH_MSG[lang] ?? NO_MATCH_MSG.en;
-}
-function buildExtractiveAnswer(loc, question, lang, store, extraUncertainty, suggestions = []) {
-  const { passages, allCitations } = extractPassages(loc, store, lang);
-  const keywords = normalizeTurkish(question).split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP_WORDS.has(w));
-  const scored = passages.map((p, idx) => {
-    const hay = normalizeTurkish(p.text);
-    let hits = 0;
-    for (const kw of keywords) {
-      if (hay.includes(kw)) hits += 1;
-    }
-    return { p, score: hits * 10 - idx * 0.1 };
-  }).sort((a, b) => b.score - a.score);
-  const selected = scored.some((s) => s.score > 0) ? scored.slice(0, 3).map((s) => s.p) : passages.slice(0, 2);
-  const locDisplayName = loc.translations[lang]?.name ?? loc.officialName;
-  const header = (HEADER_TPL[lang] ?? HEADER_TPL.en)(locDisplayName);
-  const footer = FOOTER_TPL[lang] ?? FOOTER_TPL.en;
-  const citedIds = new Set(selected.flatMap((s) => s.sourceIds));
-  let citations = [...citedIds].map((id) => store.sources.get(id)).filter((s) => Boolean(s)).map((s) => ({ label: s.title, url: s.url, sourceName: s.publisher }));
-  if (citations.length === 0) citations = allCitations.slice(0, 3);
-  const uncertainties = [];
-  if (loc.verificationStatus !== "VERIFIED") {
-    uncertainties.push(
-      `Location record is marked ${loc.verificationStatus} (${loc.confidence} confidence). Verify key dates against cited references.`
-    );
-  }
-  if (extraUncertainty) uncertainties.push(extraUncertainty);
-  return {
-    answer: `${header}
+// server/services/chronosService.ts
+import fs from "node:fs";
+import path from "node:path";
 
-${selected.map((s) => `${s.label}: ${s.text}`).join("\n\n")}
+// server/data/chronosEpochs.ts
+var CHRONOS_EPOCHS = [
+  {
+    id: "prehistory-bronze",
+    labelTr: "Tarih \xD6ncesi ve Erken Tun\xE7",
+    labelEn: "Prehistory & Early Bronze",
+    startYear: -15e3,
+    endYear: -1200,
+    color: "#F59E0B",
+    summaryTr: "G\xF6beklitepe\u2019den tar\u0131m devrimine, yaz\u0131 icad\u0131, S\xFCmer, Eski M\u0131s\u0131r, \u0130ndus Vadisi ve Hitit uygarl\u0131klar\u0131n\u0131n y\xFCkseli\u015Fi.",
+    summaryEn: "From G\xF6bekli Tepe and the Neolithic transition through writing, Sumer, Old Kingdom Egypt, the Indus Valley, and the Hittites."
+  },
+  {
+    id: "classical",
+    labelTr: "Klasik Antik \xC7a\u011F",
+    labelEn: "Classical Antiquity",
+    startYear: -1200,
+    endYear: 500,
+    color: "#38BDF8",
+    summaryTr: "Pers, Yunan polisleri, B\xFCy\xFCk \u0130skender, Roma, Han \xC7in\u2019i, Maurya ve Maya \u015Fehir devletlerinin felsefe ve mimari \xE7a\u011F\u0131.",
+    summaryEn: "The era of Achaemenid Persia, Greek city-states, Rome, Han China, Maurya India, and Classic Maya astronomy and philosophy."
+  },
+  {
+    id: "medieval",
+    labelTr: "Orta \xC7a\u011F ve Alt\u0131n \xC7a\u011Flar",
+    labelEn: "Medieval & Golden Ages",
+    startYear: 500,
+    endYear: 1450,
+    color: "#A78BFA",
+    summaryTr: "Bizans, Abbasi Bilgelik Evi, Sel\xE7uklu, Tang ve Song \xC7in\u2019i, Angkor, Mali ve \u0130nkalar\u0131n bilim, ticaret ve m\xFChendislik \xE7a\u011F\u0131.",
+    summaryEn: "Byzantium, the Abbasid House of Wisdom, Seljuks, Tang/Song China, Angkor, Mali, and Andean highway networks."
+  },
+  {
+    id: "renaissance",
+    labelTr: "R\xF6nesans ve Erken Modern",
+    labelEn: "Renaissance & Early Modern",
+    startYear: 1450,
+    endYear: 1789,
+    color: "#34D399",
+    summaryTr: "Osmanl\u0131, Safevi, Bab\xFCr, \u0130talyan R\xF6nesans\u0131, matbaa, okyanus ke\u015Fifleri ve bilimsel devrimin ba\u015Flang\u0131c\u0131.",
+    summaryEn: "Ottoman, Safavid, and Mughal empires, the Italian Renaissance, printing, oceanic navigation, and the Scientific Revolution."
+  },
+  {
+    id: "industrial",
+    labelTr: "Sanayi ve Modern \xC7a\u011F",
+    labelEn: "Industrial & Modern Era",
+    startYear: 1789,
+    endYear: 1945,
+    color: "#60A5FA",
+    summaryTr: "Buhar g\xFCc\xFC, elektrik, anayasal cumhuriyetler, T\xFCrkiye Cumhuriyeti\u2019nin kurulu\u015Fu ve modern fizik devrimi.",
+    summaryEn: "Steam power, electricity, constitutional republics, the founding of the Turkish Republic, and modern physics."
+  },
+  {
+    id: "contemporary",
+    labelTr: "\xC7a\u011Fda\u015F ve Uzay \xC7a\u011F\u0131",
+    labelEn: "Contemporary & Space Age",
+    startYear: 1945,
+    endYear: 2026,
+    color: "#2DD4BF",
+    summaryTr: "Bilgisayar bilimi, uydu g\xF6zlemi, uzay yolculu\u011Fu, genomik ve k\xFCresel k\xFClt\xFCrel miras\u0131n dijital korunmas\u0131.",
+    summaryEn: "Computing, satellite earth observation, spaceflight, genomics, and digital preservation of world heritage."
+  }
+];
 
-${footer}`,
-    mode: "extractive_fallback",
-    provider: null,
-    locationId: loc.id,
-    locationName: loc.officialName,
-    citations,
-    uncertainties,
-    suggestions,
-    language: lang
-  };
+// server/data/chronosCivilizations.ts
+var RAW_CIVS = [
+  // Türkiye & Anatolia (34)
+  ["G\xF6beklitepe Culture", "T\xFCrkiye & Anatolia", -9500, -8e3, "\u015Eanl\u0131urfa", "Neolithic monumental sanctuary builders in Upper Mesopotamia predating pottery and agriculture.", "G\xF6bekli Tepe"],
+  ["\xC7atalh\xF6y\xFCk Settlement", "T\xFCrkiye & Anatolia", -7500, -5700, "Konya", "Dense Neolithic proto-city renowned for roof-entry mudbrick houses and wall murals.", "\xC7atalh\xF6y\xFCk"],
+  ["Hattians", "T\xFCrkiye & Anatolia", -2500, -2e3, "Hattusa", "Indigenous Bronze Age culture of central Anatolia whose rituals shaped later Hittite religion."],
+  ["Troy (Wilusa)", "T\xFCrkiye & Anatolia", -3e3, -1180, "Hisarl\u0131k", "Strategic citadel overlooking the Dardanelles immortalized in Homer\u2019s Iliad.", "Troy"],
+  ["Hittite Empire", "T\xFCrkiye & Anatolia", -1650, -1180, "Hattusa", "Bronze Age superpower famous for ironworking, diplomacy, and the Treaty of Kadesh."],
+  ["Assyrian Karum (K\xFCltepe)", "T\xFCrkiye & Anatolia", -1975, -1720, "Kanesh", "Anatolian trade colony network documenting the earliest written records in T\xFCrkiye.", "K\xFCltepe"],
+  ["Urartu Kingdom", "T\xFCrkiye & Anatolia", -860, -590, "Tushpa (Van)", "Iron Age highland empire celebrated for rock-cut fortresses, canals, and metallurgy.", "Urartu"],
+  ["Phrygia", "T\xFCrkiye & Anatolia", -1200, -676, "Gordion", "Iron Age kingdom famed for King Midas, tumulus tombs, and rock-cut monuments."],
+  ["Lydia", "T\xFCrkiye & Anatolia", -1200, -546, "Sardis", "Western Anatolian kingdom credited with minting the world\u2019s earliest standardized electrum coinage."],
+  ["Lycia", "T\xFCrkiye & Anatolia", -1250, -546, "Xanthos", "Maritime league renowned for cliffside rock-cut tombs and early federal governance."],
+  ["Caria", "T\xFCrkiye & Anatolia", -1100, -545, "Halicarnassus", "Southwestern Anatolian kingdom home to the Mausoleum, one of the Seven Wonders."],
+  ["Ionian League", "T\xFCrkiye & Anatolia", -1050, -546, "Miletus", "Aegean Greek city-states sparking natural philosophy, geometry, and urban grid planning."],
+  ["Kingdom of Pontus", "T\xFCrkiye & Anatolia", -281, -62, "Amaseia", "Black Sea Hellenistic kingdom whose cliff tombs overlook modern Amasya."],
+  ["Kingdom of Pergamon", "T\xFCrkiye & Anatolia", -282, -133, "Pergamon", "Hellenistic cultural powerhouse famed for its Great Altar, library, and parchment."],
+  ["Commagene Kingdom", "T\xFCrkiye & Anatolia", -163, 72, "Samosata", "Mountain kingdom uniting Greek and Persian heritage atop Mount Nemrut."],
+  ["Galatia", "T\xFCrkiye & Anatolia", -278, -25, "Ankara", "Celtic confederation settled in central Anatolia around modern Ankara."],
+  ["Byzantine Empire", "T\xFCrkiye & Anatolia", 330, 1453, "Constantinople", "Eastern Roman Empire preserving classical law, art, and monumental dome architecture.", "Byzantine Empire"],
+  ["Danishmendids", "T\xFCrkiye & Anatolia", 1071, 1178, "Sivas", "Early Turkmen principality establishing madrasas and stone architecture across central Anatolia."],
+  ["Sultanate of Rum", "T\xFCrkiye & Anatolia", 1077, 1308, "Konya", "Anatolian Seljuk state famed for monumental caravanserais, glazed tilework, and Sufism."],
+  ["Artuqids", "T\xFCrkiye & Anatolia", 1102, 1409, "Mardin", "Southeastern dynasty celebrated for stone bridges, automata engineering, and hilltop castles."],
+  ["Beylik of Karaman", "T\xFCrkiye & Anatolia", 1250, 1487, "Karaman", "Central Anatolian principality championing Turkish as an official administrative language."],
+  ["Beylik of Aydin", "T\xFCrkiye & Anatolia", 1308, 1425, "Birgi", "Aegean maritime beylik linking western Anatolia with Mediterranean trade routes."],
+  ["Beylik of Mentese", "T\xFCrkiye & Anatolia", 1261, 1424, "Milas", "Southwestern Anatolian maritime state leaving fine marble mosques in Milas and Pe\xE7in."],
+  ["Empire of Trebizond", "T\xFCrkiye & Anatolia", 1204, 1461, "Trabzon", "Black Sea successor state to Byzantium known for frescoed monasteries like Sumela."],
+  ["Ottoman Empire", "T\xFCrkiye & Anatolia", 1299, 1922, "Istanbul", "Intercontinental empire bridging Europe, Asia, and North Africa for over six centuries."],
+  ["Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1923, 2026, "Ankara", "Modern constitutional republic founded in 1923 following the War of Independence.", "Turkey"],
+  ["Kingdom of Cilicia", "T\xFCrkiye & Anatolia", 1080, 1375, "Sis", "Mediterranean medieval kingdom controlling Taurus mountain passes and coastal forts.", "Armenian Kingdom of Cilicia"],
+  ["Bithynia", "T\xFCrkiye & Anatolia", -297, -74, "Nicomedia", "Northwestern Anatolian kingdom straddling the Marmara and Black Sea coasts."],
+  ["Cappadocia Kingdom", "T\xFCrkiye & Anatolia", -331, 17, "Mazaka", "Volcanic plateau state noted for subterranean refuge cities and rock-cut chapels.", "Cappadocia"],
+  ["Paphlagonia", "T\xFCrkiye & Anatolia", -800, -100, "Gangra", "Ancient Black Sea highland region famous for timber, iron, and rock tombs."],
+  ["Pamphylia", "T\xFCrkiye & Anatolia", -1200, -133, "Perge", "Mediterranean coastal plain producing Aspendos, Side, and monumental Roman theaters."],
+  ["Pisidia", "T\xFCrkiye & Anatolia", -800, -25, "Sagalassos", "Taurus mountain federation preserving high-altitude classical fountains and agoras."],
+  ["Sultans of Akkoyunlu", "T\xFCrkiye & Anatolia", 1378, 1503, "Diyarbak\u0131r", "Eastern Anatolian Turkmen federation patronizing scholarship and stone architecture.", "Aq Qoyunlu"],
+  ["Saltukids", "T\xFCrkiye & Anatolia", 1071, 1202, "Erzurum", "Early Anatolian Turkmen beylik erecting landmark octagonal tombs in Erzurum."],
+  // MENA (38)
+  ["Sumer", "MENA", -4500, -1900, "Uruk", "World\u2019s earliest urban civilization inventing cuneiform writing, wheels, and city-states."],
+  ["Akkadian Empire", "MENA", -2334, -2154, "Akkad", "First multi-ethnic territorial empire uniting the cities of Mesopotamia under Sargon."],
+  ["Third Dynasty of Ur", "MENA", -2112, -2004, "Ur", "Neo-Sumerian renaissance constructing the Great Ziggurat and early written law codes."],
+  ["Old Babylonian Empire", "MENA", -1894, -1595, "Babylon", "Mesopotamian state codified under Hammurabi\u2019s enduring legal stela."],
+  ["Neo-Babylonian Empire", "MENA", -626, -539, "Babylon", "Builder of the Ishtar Gate and renowned center of Babylonian astronomy."],
+  ["Assyrian Empire", "MENA", -2025, -609, "Nineveh", "Military and administrative giant compiling the vast Library of Ashurbanipal."],
+  ["Old Kingdom of Egypt", "MENA", -2686, -2181, "Memphis", "Age of the monumental pyramids of Giza and centralized pharaonic engineering."],
+  ["Middle Kingdom of Egypt", "MENA", -2055, -1650, "Thebes", "Golden era of Egyptian literature, sculpture, and Nubian frontier fortresses."],
+  ["New Kingdom of Egypt", "MENA", -1550, -1069, "Thebes", "Imperial apex of Karnak, Luxor, Valley of the Kings, Hatshepsut, and Ramesses II."],
+  ["Ptolemaic Kingdom", "MENA", -305, -30, "Alexandria", "Hellenistic Egyptian dynasty sponsoring the Great Library and Pharos Lighthouse."],
+  ["Elam", "MENA", -3200, -539, "Susa", "Ancient Iranian civilization shaping Mesopotamian politics and monumental ziggurats."],
+  ["Median Empire", "MENA", -678, -549, "Ecbatana", "Iranian confederation establishing the political precursor to the Achaemenid Empire."],
+  ["Achaemenid Empire", "MENA", -550, -330, "Persepolis", "First Persian world empire famed for the Royal Road, satrapies, and Cyrus Cylinder."],
+  ["Parthian Empire", "MENA", -247, 224, "Ctesiphon", "Silk Road powerhouse balancing Rome and Han China across Iran and Mesopotamia."],
+  ["Sasanian Empire", "MENA", 224, 651, "Ctesiphon", "Late antique Persian golden age in urbanism, silk art, medicine, and philosophy."],
+  ["Phoenicia", "MENA", -1500, -332, "Tyre", "Levantine maritime traders spreading the phonetic alphabet across the Mediterranean."],
+  ["Nabataean Kingdom", "MENA", -168, 106, "Petra", "Desert caravan engineers carving rose-red sandstone cities and hidden water cisterns."],
+  ["Palmyrene Empire", "MENA", 260, 273, "Palmyra", "Oasis metropolis synthesizing Roman, Greek, and Aramaic monumental colonnades."],
+  ["Kingdom of Judah", "MENA", -930, -587, "Jerusalem", "Ancient Levantine kingdom centered on Jerusalem\u2019s highland citadel."],
+  ["Kingdom of Israel", "MENA", -930, -720, "Samaria", "Northern Iron Age Levantine kingdom prominent in regional diplomacy."],
+  ["Ebla", "MENA", -3e3, -1600, "Ebla", "Bronze Age Syrian kingdom preserving thousands of cuneiform archive tablets."],
+  ["Mari", "MENA", -2900, -1761, "Mari", "Euphrates trading city famous for its royal palace archives and aqueducts."],
+  ["Mitanni", "MENA", -1500, -1300, "Washukanni", "Hurrian-led Bronze Age empire famed for chariot warfare and diplomatic letters."],
+  ["Dilmun", "MENA", -3e3, -400, "Qal\u2019at al-Bahrain", "Persian Gulf maritime hub connecting Sumer with the Indus Valley."],
+  ["Kingdom of Saba", "MENA", -1e3, 275, "Marib", "South Arabian incense kingdom renowned for the ancient Marib Dam."],
+  ["Himyarite Kingdom", "MENA", -110, 525, "Zafar", "Late antique Yemeni kingdom uniting much of southern Arabia."],
+  ["Rashidun Caliphate", "MENA", 632, 661, "Medina", "First caliphate rapidly organizing administration across the Arabian Peninsula and Levant."],
+  ["Umayyad Caliphate", "MENA", 661, 750, "Damascus", "Transcontinental dynasty building the Dome of the Rock and Great Mosque of Damascus."],
+  ["Abbasid Caliphate", "MENA", 750, 1258, "Baghdad", "Islamic Golden Age sponsoring the House of Wisdom, algebra, optics, and medicine."],
+  ["Fatimid Caliphate", "MENA", 909, 1171, "Cairo", "North African and Egyptian dynasty founding Cairo and Al-Azhar University."],
+  ["Ayyubid Dynasty", "MENA", 1171, 1260, "Cairo", "Dynasty founded by Saladin uniting Egypt, Syria, and the Hejaz."],
+  ["Mamluk Sultanate", "MENA", 1250, 1517, "Cairo", "Patron of monumental medieval Cairo stone architecture and scholar networks."],
+  ["Safavid Empire", "MENA", 1501, 1736, "Isfahan", "Early modern Iranian dynasty celebrated for Isfahan\u2019s cobalt-tiled squares and arts."],
+  ["Qajar Dynasty", "MENA", 1789, 1925, "Tehran", "Iranian dynasty modernizing cities, telegraph networks, and royal palaces."],
+  ["Ilkhanate", "MENA", 1256, 1335, "Tabriz", "Mongol realm in Iran sponsoring Maragheh Observatory and Persian miniature painting."],
+  ["Buyid Dynasty", "MENA", 934, 1062, "Shiraz", "Iranian cultural renaissance patronizing Avicenna, Al-Biruni, and libraries."],
+  ["Almoravid Dynasty", "MENA", 1040, 1147, "Marrakech", "Berber empire linking sub-Saharan gold routes with Andalusia and founding Marrakech."],
+  ["Almohad Caliphate", "MENA", 1121, 1269, "Marrakech", "Maghreb-Andalusian caliphate erecting the Koutoubia and Seville\u2019s Giralda tower."],
+  // Europe (42)
+  ["Minoan Civilization", "Europe", -2700, -1450, "Knossos", "Bronze Age Cretan maritime culture building labyrinthine multi-story frescoed palaces."],
+  ["Mycenaean Greece", "Europe", -1600, -1100, "Mycenae", "Fortified Bronze Age Greek palaces preserving Linear B administrative script."],
+  ["Classical Athens", "Europe", -508, -322, "Athens", "Birthplace of democracy, dramatic tragedy, Socratic philosophy, and the Parthenon."],
+  ["Sparta", "Europe", -900, -192, "Sparta", "Disciplined Laconic polis shaping classical Greek military and civic tradition."],
+  ["Macedonian Empire", "Europe", -808, -168, "Pella", "Philip II and Alexander\u2019s empire spreading Hellenistic urbanism to India."],
+  ["Etruscan Civilization", "Europe", -900, -27, "Tarquinia", "Pre-Roman Italian culture shaping Roman arches, divination, and urban rituals."],
+  ["Roman Republic", "Europe", -509, -27, "Rome", "Civic senate system constructing roads, aqueducts, and codified Mediterranean law."],
+  ["Roman Empire", "Europe", -27, 476, "Rome", "Intercontinental empire pioneering concrete domes, monumental forums, and Pax Romana."],
+  ["Carthaginian Empire", "Europe", -814, -146, "Carthage", "Phoenician western Mediterranean maritime republic rivaling early Rome."],
+  ["Celtic La T\xE8ne Culture", "Europe", -450, -50, "Bibracte", "Iron Age European society renowned for intricate spiral metalwork and hillforts."],
+  ["Dacian Kingdom", "Europe", -82, 106, "Sarmizegetusa", "Carpathian mountain kingdom famed for gold artifacts and terraced stone sanctuaries."],
+  ["Kievan Rus\u2019", "Europe", 882, 1240, "Kyiv", "Medieval river federation linking Baltic trade with Constantinople."],
+  ["Carolingian Empire", "Europe", 800, 888, "Aachen", "Charlemagne\u2019s revival of literacy, manuscript illumination, and Western European law."],
+  ["Holy Roman Empire", "Europe", 962, 1806, "Frankfurt", "Central European confederation of free cities, universities, and duchies."],
+  ["Vikings (Norse Age)", "Europe", 793, 1066, "Hedeby", "North Atlantic navigators reaching Iceland, Greenland, Newfoundland, and Byzantium."],
+  ["Republic of Venice", "Europe", 697, 1797, "Venice", "Maritime lagoon republic bridging Eastern Mediterranean trade and Renaissance art."],
+  ["Republic of Florence", "Europe", 1115, 1532, "Florence", "Cradle of the Italian Renaissance, modern banking, and Brunelleschi\u2019s dome."],
+  ["Republic of Genoa", "Europe", 1005, 1797, "Genoa", "Mediterranean maritime republic building Galata Tower and Black Sea colonies."],
+  ["Papal States", "Europe", 756, 1870, "Rome", "Central Italian polity patronizing Michelangelo, Raphael, and Vatican libraries."],
+  ["Duchy of Milan", "Europe", 1395, 1797, "Milan", "Lombard hub sponsoring Gothic cathedrals and Leonardo da Vinci\u2019s workshop."],
+  ["Emirate & Caliphate of C\xF3rdoba", "Europe", 756, 1031, "C\xF3rdoba", "Al-Andalus intellectual capital celebrated for libraries, irrigation, and convivencia."],
+  ["Nasrid Emirate of Granada", "Europe", 1230, 1492, "Granada", "Final Iberian Islamic polity crafting the geometric stucco gardens of the Alhambra."],
+  ["Crown of Castile", "Europe", 1230, 1715, "Toledo", "Iberian kingdom bridging Toledo translation schools and transatlantic exploration."],
+  ["Portuguese Empire", "Europe", 1415, 1999, "Lisbon", "Pioneer of Atlantic caravel navigation charting routes to India and Brazil."],
+  ["Spanish Empire", "Europe", 1492, 1898, "Madrid", "Global early modern empire uniting European courts with the Americas and Philippines."],
+  ["Kingdom of France", "Europe", 987, 1792, "Paris", "Monarchy behind Gothic cathedrals, Enlightenment salons, and Versailles architecture."],
+  ["Kingdom of England", "Europe", 927, 1707, "London", "Origin of Magna Carta, common law, parliamentary governance, and Shakespearean drama."],
+  ["British Empire", "Europe", 1603, 1997, "London", "Global maritime and industrial network shaping modern engineering and telecommunications."],
+  ["Dutch Republic", "Europe", 1588, 1795, "Amsterdam", "Golden Age center of painting, optics, cartography, and maritime finance."],
+  ["Hanseatic League", "Europe", 1159, 1669, "L\xFCbeck", "Northern European commercial guild confederation linking Baltic and North Sea ports."],
+  ["Polish\u2013Lithuanian Commonwealth", "Europe", 1569, 1795, "Krak\xF3w", "Large multi-ethnic republic pioneering early European constitutional charters."],
+  ["Kingdom of Hungary", "Europe", 1e3, 1918, "Buda", "Central European realm guarding the Danube corridor and fostering Renaissance courts."],
+  ["Kingdom of Bohemia", "Europe", 1198, 1918, "Prague", "Heart of Central Europe home to Charles University and early astronomical clocks."],
+  ["Bulgarian Empire (First & Second)", "Europe", 681, 1396, "Veliko Tarnovo", "Balkan empire adopting and diffusing the Cyrillic script across Slavic Europe."],
+  ["Serbian Empire", "Europe", 1346, 1371, "Skopje", "Medieval Balkan polity noted for frescoed monasteries and Du\u0161an\u2019s legal code."],
+  ["Republic of Ragusa", "Europe", 1358, 1808, "Dubrovnik", "Adriatic maritime republic famed for diplomacy and fortified limestone walls."],
+  ["Austro-Hungarian Empire", "Europe", 1867, 1918, "Vienna", "Danubian dual monarchy famed for symphonic music, Secession art, and science."],
+  ["German Empire", "Europe", 1871, 1918, "Berlin", "Industrial and research powerhouse driving modern physics, chemistry, and engineering."],
+  ["Russian Empire", "Europe", 1721, 1917, "Saint Petersburg", "Trans-Eurasian empire patronizing classical ballet, literature, and periodic chemistry."],
+  ["Kingdom of Sweden", "Europe", 1523, 1905, "Stockholm", "Nordic power championing taxonomy, metallurgy, and Baltic maritime trade."],
+  ["French Republic", "Europe", 1792, 2026, "Paris", "Modern republic advancing civic rights, metric standards, and scientific institutes."],
+  ["European Union", "Europe", 1993, 2026, "Brussels", "Contemporary political and economic union of 27 European states.", "European Union"],
+  // Asia (44)
+  ["Indus Valley Civilization", "Asia", -3300, -1300, "Mohenjo-daro", "Bronze Age urban culture pioneering grid streets, standardized bricks, and drainage."],
+  ["Vedic Civilization", "Asia", -1500, -500, "Kuru", "Formative era of Sanskrit hymns, early astronomy, and philosophical Upanishads."],
+  ["Maurya Empire", "Asia", -322, -185, "Pataliputra", "Pan-Indian empire uniting the subcontinent and spreading Ashoka\u2019s stone edicts."],
+  ["Gupta Empire", "Asia", 319, 550, "Pataliputra", "India\u2019s classical golden age advancing decimal zero, trigonometry, and literature."],
+  ["Chola Dynasty", "Asia", 848, 1279, "Thanjavur", "South Indian maritime empire raising monumental granite Dravidian temples."],
+  ["Pallava Dynasty", "Asia", 275, 897, "Kanchipuram", "Pioneers of rock-cut coastal temple architecture at Mahabalipuram."],
+  ["Vijayanagara Empire", "Asia", 1336, 1646, "Hampi", "Southern Indian empire celebrated for Hampi\u2019s stone chariots and aqueducts."],
+  ["Delhi Sultanate", "Asia", 1206, 1526, "Delhi", "Northern Indian sultanates introducing Indo-Islamic arches, domes, and Qutb Minar."],
+  ["Mughal Empire", "Asia", 1526, 1857, "Agra", "Subcontinental empire crafting the Taj Mahal, Fatehpur Sikri, and miniature painting."],
+  ["Maratha Empire", "Asia", 1674, 1818, "Raigad", "Deccan confederation reshaping 18th-century South Asian politics and hill forts."],
+  ["Sikh Empire", "Asia", 1799, 1849, "Lahore", "Punjabi empire known for religious pluralism and Amritsar\u2019s gilded architecture."],
+  ["Kushan Empire", "Asia", 30, 375, "Peshawar", "Central-South Asian nexus fostering Gandhara Greco-Buddhist art along the Silk Road."],
+  ["Bactria (Greco-Bactrian)", "Asia", -256, -120, "Balkh", "Hellenistic kingdom linking Greek sculpture with Central Asian steppe trade."],
+  ["Sogdiana", "Asia", -600, 900, "Samarkand", "Merchant cities operating as the primary commercial backbone of the Silk Road."],
+  ["G\xF6kt\xFCrk Khaganate", "Asia", 552, 744, "\xD6t\xFCken", "First steppe empire bearing the Turk name, leaving the Orkhon stone inscriptions."],
+  ["Uyghur Khaganate", "Asia", 744, 840, "Ordu-Baliq", "Steppe polity developing trade diplomacy, irrigation, and literary scripts."],
+  ["Samanid Empire", "Asia", 819, 999, "Bukhara", "Central Asian Persianate dynasty reviving Bukhara and Samarkand scholarship."],
+  ["Karakhanid Khanate", "Asia", 840, 1212, "Balasagun", "Early Turkic dynasty sponsoring the Kutadgu Bilig and classic brick minarets."],
+  ["Ghaznavid Empire", "Asia", 977, 1186, "Ghazni", "Patron of Shahnameh epic poetry and astronomical studies across eastern Iran."],
+  ["Great Seljuk Empire", "Asia", 1037, 1194, "Isfahan", "Turkmen empire advancing Nizamiyya universities, Omar Khayyam, and brick domes."],
+  ["Khwarazmian Empire", "Asia", 1077, 1231, "Gurganj", "Silk Road oasis empire bridging Iran and Central Asia before Mongol expansion."],
+  ["Timurid Empire", "Asia", 1370, 1507, "Samarkand", "Central Asian renaissance building Registan\u2019s turquoise madrasas and Ulugh Beg\u2019s observatory."],
+  ["Mongol Empire", "Asia", 1206, 1368, "Karakorum", "Largest contiguous land empire unifying Eurasian postal and commercial routes."],
+  ["Golden Horde", "Asia", 1242, 1502, "Sarai", "Western Mongol khanate connecting Eurasian steppe diplomacy with Black Sea ports."],
+  ["Shang Dynasty", "Asia", -1600, -1046, "Yin", "Bronze Age Chinese dynasty producing oracle bone script and ritual bronze vessels."],
+  ["Zhou Dynasty", "Asia", -1046, -256, "Haojing", "Formative era of Confucius, Laozi, the Mandate of Heaven, and iron casting."],
+  ["Qin Dynasty", "Asia", -221, -206, "Xianyang", "First unified imperial China standardizing script, coinage, and the Terracotta Army."],
+  ["Han Dynasty", "Asia", -202, 220, "Chang\u2019an", "Golden age opening the Silk Road and inventing papermaking and seismoscopes."],
+  ["Tang Dynasty", "Asia", 618, 907, "Chang\u2019an", "Cosmopolitan golden era of poetry, woodblock printing, and international trade."],
+  ["Song Dynasty", "Asia", 960, 1279, "Kaifeng", "Pioneers of movable type, magnetic compasses, gunpowder, and paper currency."],
+  ["Yuan Dynasty", "Asia", 1271, 1368, "Dadu", "Kublai Khan\u2019s Eurasian dynasty linking Beijing directly to Europe and Persia."],
+  ["Ming Dynasty", "Asia", 1368, 1644, "Beijing", "Builders of the Forbidden City, Great Wall masonry, and Zheng He\u2019s treasure fleets."],
+  ["Qing Dynasty", "Asia", 1644, 1912, "Beijing", "Final Chinese imperial dynasty shaping modern East Asian geographic borders."],
+  ["Goguryeo", "Asia", -37, 668, "Pyongyang", "Powerful Korean northern kingdom famed for mountain fortresses and tomb murals."],
+  ["Silla Kingdom", "Asia", -57, 935, "Gyeongju", "Korean kingdom producing golden crowns and East Asia\u2019s oldest surviving observatory."],
+  ["Joseon Dynasty", "Asia", 1392, 1897, "Hanyang (Seoul)", "Korean dynasty creating the Hangul phonetic alphabet and rain-gauge networks."],
+  ["Nara & Heian Japan", "Asia", 710, 1185, "Kyoto", "Classical Japanese eras giving birth to The Tale of Genji and timber temple craft."],
+  ["Tokugawa Shogunate", "Asia", 1603, 1868, "Edo (Tokyo)", "Centuries of urban growth, woodblock ukiyo-e art, and literacy across Japan."],
+  ["Khmer Empire", "Asia", 802, 1431, "Angkor", "Southeast Asian hydraulic empire erecting Angkor Wat\u2019s vast sandstone complex."],
+  ["Srivijaya", "Asia", 650, 1377, "Palembang", "Sumatran maritime empire commanding spice and Buddhist learning across Malacca."],
+  ["Majapahit Empire", "Asia", 1293, 1527, "Trowulan", "Javanese archipelagic empire influencing Indonesian art, literature, and governance."],
+  ["Bagan Kingdom", "Asia", 849, 1297, "Bagan", "Irrawaddy valley kingdom raising over two thousand brick stupas and temples."],
+  ["Ayutthaya Kingdom", "Asia", 1351, 1767, "Ayutthaya", "Siamese island capital trading globally across Asia, Persia, and Europe."],
+  ["Tibetan Empire", "Asia", 618, 842, "Lhasa", "High-plateau empire bridging Himalayan passes between Tang China and India."],
+  // Africa (26)
+  ["Kingdom of Kush", "Africa", -1070, 350, "Mero\xEB", "Nubian empire building steep sandstone pyramids and mastering iron smelting."],
+  ["Kerma Culture", "Africa", -2500, -1500, "Kerma", "Early Nubian kingdom centered on monumental mudbrick deffufa temples."],
+  ["Kingdom of Aksum", "Africa", 100, 940, "Aksum", "Red Sea trade power erecting towering carved monolith stelae and minting gold coin."],
+  ["Ethiopian Empire", "Africa", 1270, 1974, "Gondar", "Highland polity preserving Ge\u2019ez manuscripts and rock-hewn churches of Lalibela."],
+  ["Land of Punt", "Africa", -2500, -1e3, "Horn of Africa", "Ancient maritime trading realm renowned in Egyptian temple reliefs for frankincense."],
+  ["Nok Culture", "Africa", -1500, 500, "Jos Plateau", "West African pioneers of life-sized terracotta sculpture and early iron metallurgy."],
+  ["Ghana Empire (Wagadou)", "Africa", 300, 1235, "Koumbi Saleh", "Sahelian trading empire brokering trans-Saharan gold and salt caravans."],
+  ["Mali Empire", "Africa", 1235, 1670, "Niani", "Wealthy West African empire famed for Mansa Musa and Timbuktu\u2019s scholarly mosques."],
+  ["Songhai Empire", "Africa", 1430, 1591, "Gao", "Largest pre-colonial West African state hosting Sankore University libraries."],
+  ["Kanem\u2013Bornu Empire", "Africa", 700, 1900, "Njimi", "Central Sahelian dynasty thriving over a millennium around Lake Chad."],
+  ["Hausa Kingdoms", "Africa", 1e3, 1808, "Kano", "Network of walled caravan cities famed for textiles, leathercraft, and scholarship."],
+  ["Kingdom of Benin", "Africa", 1180, 1897, "Benin City", "Forest kingdom celebrated for lost-wax cast brass plaques and vast earthworks."],
+  ["Oyo Empire", "Africa", 1300, 1896, "Oyo-Ile", "Yoruba cavalry empire balancing regional kingship with council oversight."],
+  ["Kingdom of Ife", "Africa", 1e3, 1420, "Ile-Ife", "Sacred Yoruba city producing extraordinarily naturalistic bronze and terracotta heads."],
+  ["Ashanti Empire", "Africa", 1670, 1902, "Kumasi", "Forest state famed for kente weaving, gold weights, and the Golden Stool."],
+  ["Kingdom of Kongo", "Africa", 1390, 1914, "Mbanza-Kongo", "Central African federation engaging early diplomatic exchange with Europe."],
+  ["Kingdom of Great Zimbabwe", "Africa", 1100, 1450, "Great Zimbabwe", "Mortarless granite stone city commanding Indian Ocean gold and ivory trade."],
+  ["Mutapa Empire", "Africa", 1430, 1760, "Zvongombe", "Southern African successor state linked to coastal Swahili trading ports."],
+  ["Swahili Coast City-States", "Africa", 800, 1500, "Kilwa", "Coral-stone Indian Ocean ports blending Bantu, Arab, Persian, and Indian culture."],
+  ["Sultanate of Kilwa", "Africa", 957, 1513, "Kilwa Kisiwani", "Wealthy East African island port famed for Husuni Kubwa palace."],
+  ["Ajuran Sultanate", "Africa", 1300, 1699, "Mareeg", "Somali hydraulic empire building massive limestone reservoirs and coastal fortresses."],
+  ["Kingdom of Buganda", "Africa", 1300, 1966, "Kampala", "Great Lakes kingdom featuring sophisticated road networks and drum traditions."],
+  ["Merina Kingdom", "Africa", 1540, 1897, "Antananarivo", "Highland Madagascar dynasty unifying the island with terraced rice agriculture."],
+  ["Zulu Kingdom", "Africa", 1816, 1897, "uMgungundlovu", "Southern African nation unified under Shaka with innovative military tactics."],
+  ["Garamantes", "Africa", -500, 700, "Germa", "Saharan oasis civilization engineering underground foggara irrigation channels."],
+  ["Numidia", "Africa", -202, -46, "Cirta", "Berber kingdom in North Africa celebrated for cavalry and Hellenistic monuments."],
+  // Americas (26)
+  ["Olmec Civilization", "Americas", -1500, -400, "La Venta", "Mesoamerica\u2019s foundational culture famed for colossal basalt heads and early calendars."],
+  ["Zapotec Civilization", "Americas", -700, 1521, "Monte Alb\xE1n", "Oaxacan mountaintop city builders inventing early Mesoamerican writing systems."],
+  ["Teotihuacan", "Americas", -100, 650, "Teotihuacan", "Monumental highland metropolis anchored by the Pyramids of the Sun and Moon."],
+  ["Maya Civilization", "Americas", -2e3, 1697, "Tikal", "Mathematicians and astronomers crafting positional zero, hieroglyphs, and jungle pyramids."],
+  ["Toltec Civilization", "Americas", 900, 1150, "Tula", "Central Mexican warrior-artisan society leaving basalt Atlantean columns."],
+  ["Aztec (Mexica) Empire", "Americas", 1428, 1521, "Tenochtitlan", "Island metropolis engineered with chinampa floating gardens and grand aqueducts."],
+  ["Pur\xE9pecha Empire", "Americas", 1300, 1530, "Tzintzuntzan", "Western Mexican bronze-working empire famed for keyhole-shaped y\xE1cata pyramids."],
+  ["Mixtec Civilization", "Americas", 900, 1521, "Tilantongo", "Master goldsmiths and codex painters of southern Mexico\u2019s highland valleys."],
+  ["Caral-Supe Civilization", "Americas", -3500, -1800, "Caral", "Oldest known urban civilization of the Americas featuring sunken circular plazas."],
+  ["Chav\xEDn Culture", "Americas", -900, -200, "Chav\xEDn de Hu\xE1ntar", "Andean temple center uniting highland and coastal symbolic art traditions."],
+  ["Nazca Culture", "Americas", -100, 800, "Cahuachi", "Desert coast society famed for underground puquios aqueducts and giant geoglyphs."],
+  ["Moche Civilization", "Americas", 100, 700, "Huacas de Moche", "Northern Peruvian engineers crafting portrait ceramics and irrigation canals."],
+  ["Tiwanaku Empire", "Americas", 300, 1e3, "Tiwanaku", "Lake Titicaca civilization famed for precision stone masonry and raised fields."],
+  ["Wari Empire", "Americas", 600, 1e3, "Huari", "Highland Andean road builders prefiguring later Inca administrative highways."],
+  ["Chim\xFA Empire", "Americas", 900, 1470, "Chan Chan", "Coastal Peru builders raising the world\u2019s largest adobe walled city."],
+  ["Inca Empire (Tawantinsuyu)", "Americas", 1438, 1533, "Cusco", "Largest pre-Columbian empire uniting the Andes via seismic stonework and quipu cords."],
+  ["Muisca Confederation", "Americas", 600, 1541, "Bacat\xE1", "Colombian highland artisans behind the gold metallurgy tradition of El Dorado."],
+  ["Tairona Civilization", "Americas", 200, 1600, "Ciudad Perdida", "Sierra Nevada builders engineering terraced mountain villages above dense jungle."],
+  ["Mississippian Culture", "Americas", 800, 1600, "Cahokia", "North American mound-building society centered near modern St. Louis."],
+  ["Ancestral Puebloans", "Americas", 100, 1300, "Chaco Canyon", "Southwestern desert architects constructing cliff dwellings and astronomical alignments."],
+  ["Haudenosaunee Confederacy", "Americas", 1142, 2026, "Onondaga", "Iroquois Great Law democratic alliance inspiring participatory constitutional thought."],
+  ["Ta\xEDno Culture", "Americas", 1200, 1550, "Hispaniola", "Caribbean maritime farmers and ball-court builders shaping early Atlantic contact."],
+  ["United States", "Americas", 1776, 2026, "Washington, D.C.", "Federal republic driving modern aviation, computing, and space exploration.", "United States"],
+  ["Mexican Republic", "Americas", 1821, 2026, "Mexico City", "Latin American republic blending indigenous Mesoamerican and Hispanic heritage.", "Mexico"],
+  ["Empire & Republic of Brazil", "Americas", 1822, 2026, "Bras\xEDlia", "South America\u2019s largest nation famed for modernist architecture and biodiversity.", "Brazil"],
+  ["Inuit Arctic Culture", "Americas", 1e3, 2026, "Nunavut", "High-Arctic navigators mastering igloo thermal engineering, kayaks, and sea-ice lore.", "Inuit"],
+  // Oceania (8)
+  ["Lapita Culture", "Oceania", -1600, -500, "Vanuatu", "Ancestral Austronesian seafarers pioneering dentate pottery across the Pacific."],
+  ["Polynesian Voyagers", "Oceania", -1e3, 1700, "Raiatea", "Master celestial navigators settling Hawaii, Rapa Nui, and Aotearoa by outrigger."],
+  ["Rapa Nui (Easter Island)", "Oceania", 700, 1888, "Hanga Roa", "Isolated Pacific culture carving nearly 900 monolithic volcanic moai statues."],
+  ["Tu\u2019i Tonga Empire", "Oceania", 950, 1865, "Mu\u2019a", "Maritime Polynesian chiefdom projecting influence across Samoa, Fiji, and Niue."],
+  ["M\u0101ori Civilization", "Oceania", 1320, 2026, "Aotearoa", "Polynesian settlers of New Zealand famed for wood carving, p\u0101 forts, and oral history.", "M\u0101ori people"],
+  ["Aboriginal Australian Cultures", "Oceania", -65e3, 2026, "Continental", "World\u2019s oldest continuous living cultures grounded in Songlines and land stewardship.", "Aboriginal Australians"],
+  ["Hawaiian Kingdom", "Oceania", 1795, 1893, "Honolulu", "Unified Pacific archipelago kingdom blending ancient kapu stewardship with diplomacy."],
+  ["Nan Madol (Saudeleur)", "Oceania", 1100, 1628, "Pohnpei", "Micronesian stone megalithic city engineered across basalt coral lagoon islets."]
+];
+function slugify(input) {
+  return input.toLowerCase().replace(/[’'`]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
-async function callConfiguredAiProvider(question, loc, lang, store, history = []) {
-  const provider = (process.env.AI_PROVIDER ?? "none").trim().toLowerCase();
-  const apiKey = process.env.AI_API_KEY?.trim();
-  const model = process.env.AI_MODEL?.trim();
-  if (provider === "none" || !apiKey || !model) return null;
-  const maxTokens = Math.min(1200, Math.max(100, Number(process.env.AI_MAX_OUTPUT_TOKENS ?? 600)));
-  const timeoutMs = Math.min(3e4, Math.max(2e3, Number(process.env.AI_TIMEOUT_MS ?? 2e4)));
-  const { passages, allCitations } = extractPassages(loc, store, lang);
-  const contextText = passages.map((p, i) => `[S${i + 1}] ${p.label}: ${p.text}`).join("\n");
-  const systemPrompt = `You are the HeritageAR historical research assistant. Answer strictly in language "${lang}" using ONLY the supplied context below. Never invent dates, measurements, live opening hours, or sources. Cite claims with [S#] labels and mention uncertainty where verification is SINGLE_SOURCE or UNVERIFIED.
+var CHRONOS_CIVILIZATIONS = RAW_CIVS.map(
+  ([name, region, startYear, endYear, capital, summary, wikiTitle], idx) => ({
+    id: `civ-${idx + 1}-${slugify(name)}`,
+    name,
+    region,
+    startYear,
+    endYear,
+    capital,
+    summary,
+    wikiTitle: wikiTitle ?? name
+  })
+);
 
-Context:
-${contextText}`;
-  const messages = [
-    ...history.slice(-4).map((m) => ({ role: m.role, content: m.content })),
-    { role: "user", content: question }
-  ];
-  let answerText = "";
-  if (provider === "openai-compatible") {
-    const baseUrl = (process.env.AI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "");
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        max_tokens: maxTokens,
-        messages: [{ role: "system", content: systemPrompt }, ...messages]
-      })
-    });
-    if (!res.ok) throw new Error(`AI provider HTTP ${res.status}`);
-    const data = await res.json();
-    answerText = data.choices?.[0]?.message?.content?.trim() ?? "";
-  } else if (provider === "anthropic") {
-    const baseUrl = (process.env.AI_BASE_URL?.trim() || "https://api.anthropic.com").replace(/\/$/, "");
-    const res = await fetch(`${baseUrl}/v1/messages`, {
-      method: "POST",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxTokens,
-        temperature: 0.1,
-        system: systemPrompt,
-        messages
-      })
-    });
-    if (!res.ok) throw new Error(`AI provider HTTP ${res.status}`);
-    const data = await res.json();
-    answerText = (data.content ?? []).filter((c) => c.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n").trim();
-  } else {
-    return null;
-  }
-  if (!answerText) throw new Error("Empty AI response");
-  return {
-    answer: answerText,
-    mode: "ai",
-    provider,
-    locationId: loc.id,
-    locationName: loc.officialName,
-    citations: allCitations.slice(0, 5),
-    uncertainties: [
-      "AI-generated summary: verify against the cited sources before relying on it."
-    ],
-    suggestions: [],
-    language: lang
-  };
+// server/data/chronosFigures.ts
+var RAW_FIGURES = [
+  // Türkiye & Anatolia (52)
+  ["Mustafa Kemal Atat\xFCrk", "Reformer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1881, 1938, "Founder and first President of the modern Republic of T\xFCrkiye, leading sweeping civic, legal, and educational reforms."],
+  ["Mimar Sinan", "Architect", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1490, 1588, "Chief Ottoman architect designing over 300 monuments including S\xFCleymaniye and Selimiye mosques."],
+  ["Mehmed II (Fatih)", "Ruler", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1432, 1481, "Conqueror of Constantinople in 1453, patron of Renaissance arts, astronomy, and multilingual scholarship.", "Mehmed II"],
+  ["Suleiman the Magnificent", "Ruler", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1494, 1566, "Longest-reigning Ottoman sultan known as Kanuni for harmonizing imperial law and arts."],
+  ["Piri Reis", "Explorer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1465, 1553, "Ottoman admiral and cartographer famous for the 1513 world map and Kitab-\u0131 Bahriye."],
+  ["Hez\xE2rfen Ahmed \xC7elebi", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1609, 1640, "Legendary Ottoman aviation pioneer recorded flying across the Bosphorus from Galata Tower."],
+  ["Evliya \xC7elebi", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1611, 1682, "Prolific traveler authoring the ten-volume Seyahatn\xE2me chronicling 17th-century Eurasia."],
+  ["Katip \xC7elebi", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1609, 1657, "Ottoman polymath compiling monumental bibliographic and geographic encyclopedias."],
+  ["Takiy\xFCddin", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1526, 1585, "Astronomer and engineer building the Istanbul Observatory and early steam-powered spit.", "Taqi ad-Din Muhammad ibn Ma'ruf"],
+  ["Lag\xE2ri Hasan \xC7elebi", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1600, 1640, "Ottoman engineer remembered for an experimental gunpowder rocket flight over Sarayburnu."],
+  ["Sabiha G\xF6k\xE7en", "Explorer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1913, 2001, "World\u2019s first female combat pilot and pioneering aviator of early Republican T\xFCrkiye."],
+  ["Cahit Arf", "Mathematician", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1910, 1997, "Leading algebraist known for the Arf invariant, Hasse\u2013Arf theorem, and Arf rings."],
+  ["Aziz Sancar", "Scientist", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1946, 2026, "Nobel laureate biochemist uncovering mechanistic pathways of cellular DNA repair."],
+  ["Feza G\xFCrsey", "Scientist", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1921, 1992, "Theoretical physicist advancing chiral symmetry models in particle physics."],
+  ["Oktay Sinano\u011Flu", "Scientist", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1935, 2015, "Physical chemist known for many-electron theory of atoms and molecules."],
+  ["Yunus Emre", "Writer", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1238, 1320, "Iconic Anatolian mystical poet shaping plain-spoken Turkish literary humanism."],
+  ["Mevlana Rumi", "Philosopher", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1207, 1273, "Poet and mystic philosopher based in Konya whose Masnavi resonates worldwide.", "Rumi"],
+  ["Nasreddin Hodja", "Philosopher", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1208, 1284, "Beloved Anatolian satirist and folk philosopher remembered for witty parables."],
+  ["Hac\u0131 Bekta\u015F-\u0131 Veli", "Philosopher", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1209, 1271, "Humanist mystic advocating equality, education, and mutual compassion in Anatolia."],
+  ["Karacao\u011Flan", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1606, 1679, "Lyrical folk bard of the Taurus mountains shaping Anatolian oral poetry."],
+  ["Fuz\xFBl\xEE", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1494, 1556, "Master poet writing lyrical classics across Turkish, Persian, and Arabic."],
+  ["B\xE2k\xEE", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1526, 1600, "Celebrated \u201CSultan of Poets\u201D during classical Ottoman literary apex."],
+  ["Osman Hamdi Bey", "Artist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1842, 1910, "Painter, archaeologist, and founder of the Istanbul Archaeology Museums and art academy."],
+  ["Matrak\xE7\u0131 Nasuh", "Mathematician", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1480, 1564, "Mathematician, miniaturist, and cartographer painting fortified cities along imperial campaigns."],
+  ["Ali Ku\u015F\xE7u", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1403, 1474, "Astronomer and mathematician bridging Samarkand\u2019s observatory with Istanbul\u2019s madrasas."],
+  ["Al-Jazari", "Scientist", "Artuqids", "T\xFCrkiye & Anatolia", 1136, 1206, "Master mechanical engineer in Diyarbak\u0131r inventing crankshafts, clocks, and programmable automata.", "Ismail al-Jazari"],
+  ["N\xE2z\u0131m Hikmet", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1902, 1963, "Modernist poet transforming 20th-century Turkish free verse and global lyric poetry."],
+  ["Ya\u015Far Kemal", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1923, 2015, "Epic novelist capturing the landscapes and folklore of \xC7ukurova and Anatolia."],
+  ["Halide Edib Ad\u0131var", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1884, 1964, "Novelist, educator, and prominent voice for women\u2019s rights and national independence."],
+  ["Orhan Pamuk", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1952, 2026, "Nobel laureate novelist exploring Istanbul\u2019s memory, identity, and East\u2013West heritage."],
+  ["Thales of Miletus", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -624, -546, "First known Greek natural philosopher predicting solar eclipses and foundational geometry."],
+  ["Heraclitus", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -535, -475, "Ephesian thinker proposing constant cosmic flux and dynamic equilibrium."],
+  ["Anaximander", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -610, -546, "Early cosmologist mapping the known world and theorizing the boundless apeiron."],
+  ["Anaxagoras", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -500, -428, "Anatolian philosopher introducing nous (cosmic mind) and explaining eclipses accurately."],
+  ["Herodotus", "Writer", "Caria", "T\xFCrkiye & Anatolia", -484, -425, "Born in Halicarnassus, hailed as the \u201CFather of History\u201D for his Histories."],
+  ["Diogenes of Sinope", "Philosopher", "Paphlagonia", "T\xFCrkiye & Anatolia", -412, -323, "Iconoclastic Cynic philosopher advocating radical simplicity and cosmopolitanism."],
+  ["Strabo", "Explorer", "Kingdom of Pontus", "T\xFCrkiye & Anatolia", -64, 24, "Geographer from Amasya compiling the 17-volume Geographica of the ancient world."],
+  ["Galen", "Scientist", "Kingdom of Pergamon", "T\xFCrkiye & Anatolia", 129, 216, "Physician from Pergamon whose anatomical treatises guided medicine for over a millennium."],
+  ["Hippodamus of Miletus", "Architect", "Ionian League", "T\xFCrkiye & Anatolia", -498, -408, "Ancient urban planner credited with systematizing the orthogonal grid city plan."],
+  ["Justinian I", "Ruler", "Byzantine Empire", "T\xFCrkiye & Anatolia", 482, 565, "Emperor commissioning Hagia Sophia and the enduring Corpus Juris Civilis legal code."],
+  ["Theodora", "Ruler", "Byzantine Empire", "T\xFCrkiye & Anatolia", 500, 548, "Influential empress advancing women\u2019s legal protections and imperial resilience."],
+  ["Anthemius of Tralles", "Architect", "Byzantine Empire", "T\xFCrkiye & Anatolia", 474, 534, "Mathematician and co-architect engineering Hagia Sophia\u2019s revolutionary pendentive dome."],
+  ["Isidore of Miletus", "Architect", "Byzantine Empire", "T\xFCrkiye & Anatolia", 442, 537, "Physicist and co-architect collaborating on the structural geometry of Hagia Sophia."],
+  ["Mithridates VI", "Ruler", "Kingdom of Pontus", "T\xFCrkiye & Anatolia", -135, -63, "Polyglot Black Sea king challenging Roman expansion for decades."],
+  ["King Croesus", "Ruler", "Lydia", "T\xFCrkiye & Anatolia", -585, -546, "Wealthy Lydian monarch standardizing pure gold and silver coinage at Sardis."],
+  ["Barbaros Hayreddin Pasha", "Strategist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1478, 1546, "Grand Admiral securing Ottoman naval supremacy across the Mediterranean.", "Hayreddin Barbarossa"],
+  ["K\u0131l\u0131\xE7 Arslan II", "Ruler", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1113, 1192, "Seljuk sultan fortifying trade highways and building monumental stone bridges."],
+  ["Sultan Alp Arslan", "Ruler", "Great Seljuk Empire", "T\xFCrkiye & Anatolia", 1029, 1072, "Seljuk ruler opening Anatolia to Turkmen settlement after Manzikert in 1071."],
+  ["Osman I", "Ruler", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1258, 1326, "Founder of the Ottoman beylik in northwestern Anatolia."],
+  ["Hattusili III", "Ruler", "Hittite Empire", "T\xFCrkiye & Anatolia", -1310, -1237, "Hittite king co-signing the world\u2019s earliest surviving peace treaty with Ramesses II."],
+  ["Puduhepa", "Ruler", "Hittite Empire", "T\xFCrkiye & Anatolia", -1290, -1210, "Prominent Hittite queen co-signing state diplomacy alongside Hattusili III."],
+  ["Mimar Hayruddin", "Architect", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1450, 1515, "Ottoman architect designing Istanbul\u2019s Bayezid II Mosque and monumental bridges."],
+  // MENA (56)
+  ["Hammurabi", "Ruler", "Old Babylonian Empire", "MENA", -1810, -1750, "Babylonian monarch inscribing one of humanity\u2019s earliest comprehensive written law codes."],
+  ["Sargon of Akkad", "Ruler", "Akkadian Empire", "MENA", -2350, -2279, "Founder of history\u2019s first documented multi-city empire in Mesopotamia."],
+  ["Nebuchadnezzar II", "Ruler", "Neo-Babylonian Empire", "MENA", -642, -562, "Rebuilder of Babylon\u2019s glazed Ishtar Gate, processional way, and temples."],
+  ["Gilgamesh", "Ruler", "Sumer", "MENA", -2900, -2500, "King of Uruk immortalized in the world\u2019s earliest surviving epic poem."],
+  ["Imhotep", "Architect", "Old Kingdom of Egypt", "MENA", -2667, -2600, "Polymath architect of the Step Pyramid of Djoser and revered ancient physician."],
+  ["Khufu", "Ruler", "Old Kingdom of Egypt", "MENA", -2589, -2566, "Pharaoh commissioning the Great Pyramid of Giza, tallest structure for 3,800 years."],
+  ["Hatshepsut", "Ruler", "New Kingdom of Egypt", "MENA", -1507, -1458, "Female pharaoh expanding trade to Punt and erecting the terraced Deir el-Bahari temple."],
+  ["Akhenaten", "Ruler", "New Kingdom of Egypt", "MENA", -1380, -1334, "Reformer pharaoh founding Amarna and transforming royal art style."],
+  ["Nefertiti", "Ruler", "New Kingdom of Egypt", "MENA", -1370, -1330, "Queen of Egypt remembered through her iconic painted limestone bust."],
+  ["Tutankhamun", "Ruler", "New Kingdom of Egypt", "MENA", -1341, -1323, "Young pharaoh whose nearly intact tomb revealed New Kingdom craftsmanship."],
+  ["Ramesses II", "Ruler", "New Kingdom of Egypt", "MENA", -1303, -1213, "Prolific builder of Abu Simbel and signatory of the Kadesh peace treaty."],
+  ["Cleopatra VII", "Ruler", "Ptolemaic Kingdom", "MENA", -69, -30, "Multilingual final pharaoh navigating late Mediterranean diplomacy."],
+  ["Hypatia", "Mathematician", "Ptolemaic Kingdom", "MENA", 355, 415, "Alexandrian astronomer, mathematician, and Neoplatonist philosopher."],
+  ["Euclid", "Mathematician", "Ptolemaic Kingdom", "MENA", -325, -265, "Author of the Elements, laying the axiomatic foundation of geometry for two millennia."],
+  ["Eratosthenes", "Scientist", "Ptolemaic Kingdom", "MENA", -276, -194, "Chief Librarian of Alexandria calculating Earth\u2019s circumference using shadow angles."],
+  ["Ptolemy (Claudius)", "Scientist", "Ptolemaic Kingdom", "MENA", 100, 170, "Alexandrian astronomer compiling the Almagest and Geographia.", "Ptolemy"],
+  ["Cyrus the Great", "Ruler", "Achaemenid Empire", "MENA", -600, -530, "Founder of the Achaemenid Empire issuing the tolerant Cyrus Cylinder."],
+  ["Darius I", "Ruler", "Achaemenid Empire", "MENA", -550, -486, "Organizer of the Royal Road, satrapies, and Persepolis ceremonial palaces."],
+  ["Queen Zenobia", "Ruler", "Palmyrene Empire", "MENA", 240, 274, "Scholarly ruler of Palmyra forging a short-lived desert empire."],
+  ["Hannibal Barca", "Strategist", "Carthaginian Empire", "MENA", -247, -183, "Carthaginian general famously crossing the Alps with war elephants.", "Hannibal"],
+  ["Al-Khwarizmi", "Mathematician", "Abbasid Caliphate", "MENA", 780, 850, "Father of algebra and algorithms at Baghdad\u2019s House of Wisdom."],
+  ["Ibn Sina (Avicenna)", "Scientist", "Buyid Dynasty", "MENA", 980, 1037, "Physician-philosopher authoring the Canon of Medicine used in Europe for centuries.", "Avicenna"],
+  ["Al-Biruni", "Scientist", "Ghaznavid Empire", "MENA", 973, 1048, "Polymath measuring Earth\u2019s radius accurately and studying Indian astronomy and cultures."],
+  ["Ibn al-Haytham (Alhazen)", "Scientist", "Fatimid Caliphate", "MENA", 965, 1040, "Founder of modern optics and experimental scientific method via camera obscura.", "Ibn al-Haytham"],
+  ["Al-Razi (Rhazes)", "Scientist", "Abbasid Caliphate", "MENA", 865, 925, "Pioneering clinician distinguishing smallpox from measles and compiling medical texts."],
+  ["Omar Khayyam", "Mathematician", "Great Seljuk Empire", "MENA", 1048, 1131, "Poet of the Rubaiyat and mathematician solving cubic equations geometrically."],
+  ["Al-Kindi", "Philosopher", "Abbasid Caliphate", "MENA", 801, 873, "Early Arab philosopher introducing Greek thought and frequency analysis cryptography."],
+  ["Al-Farabi", "Philosopher", "Abbasid Caliphate", "MENA", 872, 950, "Logician and music theorist celebrated as the \u201CSecond Teacher\u201D after Aristotle."],
+  ["Al-Zahrawi (Abulcasis)", "Scientist", "Emirate & Caliphate of C\xF3rdoba", "MENA", 936, 1013, "Pioneer surgeon illustrating over 200 surgical tools in Kitab al-Tasrif."],
+  ["Ibn Battuta", "Explorer", "Marinid / Global", "MENA", 1304, 1369, "Moroccan traveler journeying over 117,000 km across Africa, Asia, and Europe."],
+  ["Ibn Khaldun", "Philosopher", "Hafsid / Mamluk", "MENA", 1332, 1406, "Historian and forerunner of sociology authoring the analytical Muqaddimah."],
+  ["Ibn Rushd (Averroes)", "Philosopher", "Almohad Caliphate", "MENA", 1126, 1198, "Andalusian philosopher whose Aristotle commentaries reshaped European scholasticism."],
+  ["Jabir ibn Hayyan", "Scientist", "Abbasid Caliphate", "MENA", 721, 815, "Early chemist pioneering distillation, crystallization, and laboratory apparatus."],
+  ["Al-Idrisi", "Explorer", "Norman Sicily / MENA", "MENA", 1100, 1165, "Cartographer compiling the Tabula Rogeriana, medieval world\u2019s most accurate atlas."],
+  ["Al-Zarqali", "Scientist", "Al-Andalus", "MENA", 1029, 1087, "Andalusian astronomer designing the universal astrolabe and Toledo tables."],
+  ["Mariam al-Astrulabi", "Scientist", "Hamdanid / Abbasid", "MENA", 920, 980, "10th-century Syrian astrolabe maker advancing astronomical instrumentation."],
+  ["Fatima al-Fihri", "Reformer", "Idrisid / Morocco", "MENA", 800, 880, "Founder of Al-Qarawiyyin in Fez, the oldest continually operating degree university."],
+  ["Harun al-Rashid", "Ruler", "Abbasid Caliphate", "MENA", 766, 809, "Caliph presiding over Baghdad\u2019s cosmopolitan scientific and diplomatic golden era."],
+  ["Al-Ma\u2019mun", "Ruler", "Abbasid Caliphate", "MENA", 786, 833, "Caliph expanding the House of Wisdom translation movement and geodesic surveys."],
+  ["Saladin (Salah ad-Din)", "Strategist", "Ayyubid Dynasty", "MENA", 1137, 1193, "Sultan revered across traditions for chivalry, diplomacy, and uniting the Levant.", "Saladin"],
+  ["Ferdowsi", "Writer", "Samanid / Ghaznavid", "MENA", 940, 1020, "Persian poet crafting the monumental Shahnameh national epic."],
+  ["Hafez", "Writer", "Muzaffarid Persia", "MENA", 1315, 1390, "Shiraz lyric poet revered for subtle ghazals and humanist philosophy."],
+  ["Saadi Shirazi", "Writer", "Persia", "MENA", 1210, 1291, "Author of Gulistan and Bustan uniting wisdom tales with ethical poetry."],
+  ["Nizami Ganjavi", "Writer", "Eldiguzids", "MENA", 1141, 1209, "Master romantic epic poet inspiring centuries of manuscript illustration."],
+  ["Shah Abbas I", "Ruler", "Safavid Empire", "MENA", 1571, 1629, "Patron transforming Isfahan into one of the early modern world\u2019s architectural jewels."],
+  ["Nasir al-Din al-Tusi", "Mathematician", "Ilkhanate", "MENA", 1201, 1274, "Astronomer founding Maragheh Observatory and creating the Tusi-couple geometric model."],
+  ["Ibn al-Nafis", "Scientist", "Mamluk Sultanate", "MENA", 1213, 1288, "Physician accurately describing pulmonary blood circulation centuries before Harvey."],
+  ["Al-Mansur", "Ruler", "Abbasid Caliphate", "MENA", 714, 775, "Caliph founding the circular Round City of Baghdad as an imperial capital."],
+  ["Kahlil Gibran", "Writer", "Modern Levant", "MENA", 1883, 1931, "Lebanese-American writer and artist best known for The Prophet."],
+  ["Naguib Mahfouz", "Writer", "Modern Egypt", "MENA", 1911, 2006, "Nobel laureate chronicling modern Cairo society across epic novels."],
+  ["Ahmed Zewail", "Scientist", "Modern Egypt", "MENA", 1946, 2016, "Nobel laureate founding femtochemistry to observe chemical reactions in real time."],
+  ["Zaha Hadid", "Architect", "Modern Iraq / UK", "MENA", 1950, 2016, "Pritzker-winning architect pioneering fluid parametric curvilinear glass structures."],
+  ["Umm Kulthum", "Artist", "Modern Egypt", "MENA", 1898, 1975, "Iconic vocalist uniting audiences across the entire Arabic-speaking world."],
+  ["Edward Said", "Philosopher", "Modern Palestine / US", "MENA", 1935, 2003, "Cultural critic reshaping global postcolonial literary and historical studies."],
+  ["Queen Bilqis (Sheba)", "Ruler", "Kingdom of Saba", "MENA", -1e3, -930, "Legendary southern Arabian sovereign celebrated across historical trade traditions.", "Queen of Sheba"],
+  ["Maimonides", "Philosopher", "Almohad / Ayyubid", "MENA", 1138, 1204, "C\xF3rdoba-born physician and philosopher bridging Jewish, Islamic, and Greek thought."],
+  // Europe (86)
+  ["Socrates", "Philosopher", "Classical Athens", "Europe", -470, -399, "Founder of Western moral philosophy and the dialectical method of inquiry."],
+  ["Plato", "Philosopher", "Classical Athens", "Europe", -428, -348, "Founder of the Academy authoring The Republic on justice, knowledge, and politics."],
+  ["Aristotle", "Philosopher", "Macedonian Empire", "Europe", -384, -322, "Polymath systematizing logic, biology, ethics, poetics, and political theory."],
+  ["Pythagoras", "Mathematician", "Classical Greece", "Europe", -570, -495, "Mathematician linking geometry, musical ratios, and numerical harmony."],
+  ["Archimedes", "Scientist", "Classical Syracuse", "Europe", -287, -212, "Engineer discovering buoyancy, lever mechanics, and infinitesimal approximations."],
+  ["Hippocrates", "Scientist", "Classical Greece", "Europe", -460, -370, "Physician from Kos establishing clinical observation and medical ethics."],
+  ["Pericles", "Ruler", "Classical Athens", "Europe", -495, -429, "Statesman guiding Athens\u2019 democratic golden age and Parthenon program."],
+  ["Alexander the Great", "Strategist", "Macedonian Empire", "Europe", -356, -323, "Military genius uniting Mediterranean and Persian worlds into Hellenistic cities."],
+  ["Sophocles", "Writer", "Classical Athens", "Europe", -497, -406, "Tragedian crafting Antigone and Oedipus Rex exploring fate and civic ethics."],
+  ["Homer", "Writer", "Archaic Greece", "Europe", -850, -750, "Epic poet traditionally credited with composing the Iliad and Odyssey."],
+  ["Julius Caesar", "Strategist", "Roman Republic", "Europe", -100, -44, "General, statesman, and author reshaping the transition to the Roman Empire."],
+  ["Augustus", "Ruler", "Roman Empire", "Europe", -63, 14, "First Roman emperor initiating two centuries of Pax Romana civic stability."],
+  ["Marcus Aurelius", "Philosopher", "Roman Empire", "Europe", 121, 180, "Stoic emperor writing Meditations on duty, self-mastery, and resilience."],
+  ["Cicero", "Philosopher", "Roman Republic", "Europe", -106, -43, "Orator and statesman shaping Roman rhetoric, civic republicanism, and Latin prose."],
+  ["Virgil", "Writer", "Roman Empire", "Europe", -70, -19, "Poet composing the Aeneid national epic of Rome\u2019s mythical origins."],
+  ["Vitruvius", "Architect", "Roman Empire", "Europe", -80, -15, "Engineer writing De architectura on proportion, durability, and civic building."],
+  ["Seneca", "Philosopher", "Roman Empire", "Europe", -4, 65, "Stoic essayist and dramatist exploring equanimity and ethical citizenship."],
+  ["Trajan", "Ruler", "Roman Empire", "Europe", 53, 117, "Emperor expanding Rome to peak extent and commissioning major public works."],
+  ["Hadrian", "Ruler", "Roman Empire", "Europe", 76, 138, "Emperor rebuilding the Pantheon and fortifying frontier zones across Europe."],
+  ["Constantine the Great", "Ruler", "Roman Empire", "Europe", 272, 337, "Emperor founding Constantinople and legalizing Christianity in the empire."],
+  ["Charlemagne", "Ruler", "Carolingian Empire", "Europe", 748, 814, "King reviving education, script standardization, and Western European unity."],
+  ["Hildegard of Bingen", "Philosopher", "Holy Roman Empire", "Europe", 1098, 1179, "Polymath abbess composing sacred music, botanical medicine, and cosmology."],
+  ["Thomas Aquinas", "Philosopher", "Medieval Italy", "Europe", 1225, 1274, "Scholastic thinker synthesizing Aristotelian logic with medieval theology."],
+  ["Dante Alighieri", "Writer", "Republic of Florence", "Europe", 1265, 1321, "Author of the Divine Comedy elevating vernacular Italian literature."],
+  ["Petrarch", "Writer", "Renaissance Italy", "Europe", 1304, 1374, "Early humanist sparking classical manuscript recovery across Europe."],
+  ["Johannes Gutenberg", "Scientist", "Holy Roman Empire", "Europe", 1400, 1468, "Inventor of European movable-type printing accelerating global literacy."],
+  ["Filippo Brunelleschi", "Architect", "Republic of Florence", "Europe", 1377, 1446, "Renaissance engineer raising Florence\u2019s monumental masonry dome and linear perspective."],
+  ["Leonardo da Vinci", "Artist", "Duchy of Milan", "Europe", 1452, 1519, "Archetypal polymath uniting painting, anatomy, aerodynamics, and engineering."],
+  ["Michelangelo", "Artist", "Republic of Florence", "Europe", 1475, 1564, "Sculptor, painter, and architect behind David, the Sistine Chapel, and St. Peter\u2019s dome."],
+  ["Raphael", "Artist", "Papal States", "Europe", 1483, 1520, "High Renaissance painter celebrated for The School of Athens and harmonious perspective."],
+  ["Donatello", "Artist", "Republic of Florence", "Europe", 1386, 1466, "Sculptor reviving classical contrapposto and early bronze casting."],
+  ["Niccol\xF2 Machiavelli", "Philosopher", "Republic of Florence", "Europe", 1469, 1527, "Political theorist analyzing realpolitik and republican statecraft in The Prince."],
+  ["William Shakespeare", "Writer", "Kingdom of England", "Europe", 1564, 1616, "Playwright and poet transforming world theater with timeless studies of humanity."],
+  ["Miguel de Cervantes", "Writer", "Spanish Empire", "Europe", 1547, 1616, "Author of Don Quixote, pioneering the modern psychological novel."],
+  ["Nicolaus Copernicus", "Scientist", "Polish\u2013Lithuanian Commonwealth", "Europe", 1473, 1543, "Astronomer placing the Sun near the center of planetary orbits."],
+  ["Tycho Brahe", "Scientist", "Kingdom of Denmark", "Europe", 1546, 1601, "Meticulous pre-telescope observer compiling planetary position tables."],
+  ["Johannes Kepler", "Scientist", "Holy Roman Empire", "Europe", 1571, 1630, "Astronomer discovering the three mathematical laws of planetary motion."],
+  ["Galileo Galilei", "Scientist", "Grand Duchy of Tuscany", "Europe", 1564, 1642, "Pioneer of telescopic astronomy, Jupiter\u2019s moons, and quantitative kinematics."],
+  ["Ren\xE9 Descartes", "Philosopher", "Dutch Republic", "Europe", 1596, 1650, "Founder of analytical geometry and modern rationalist philosophy."],
+  ["Blaise Pascal", "Mathematician", "Kingdom of France", "Europe", 1623, 1662, "Mathematician inventing early mechanical calculators and probability theory."],
+  ["Isaac Newton", "Scientist", "Kingdom of England", "Europe", 1643, 1727, "Formulator of universal gravitation, classical mechanics, optics, and calculus."],
+  ["Gottfried Wilhelm Leibniz", "Mathematician", "Holy Roman Empire", "Europe", 1646, 1716, "Co-inventor of calculus and pioneer of binary arithmetic underlying computing."],
+  ["Baruch Spinoza", "Philosopher", "Dutch Republic", "Europe", 1632, 1677, "Enlightenment philosopher advocating rational inquiry and democratic tolerance."],
+  ["John Locke", "Philosopher", "Kingdom of England", "Europe", 1632, 1704, "Thinker formulating social-contract liberty, empiricism, and natural rights."],
+  ["Voltaire", "Philosopher", "Kingdom of France", "Europe", 1694, 1778, "Enlightenment satirist championing civil liberties and freedom of expression."],
+  ["Jean-Jacques Rousseau", "Philosopher", "Republic of Geneva", "Europe", 1712, 1778, "Philosopher exploring democratic sovereignty, education, and human nature."],
+  ["Immanuel Kant", "Philosopher", "Kingdom of Prussia", "Europe", 1724, 1804, "Epistemologist and ethicist shaping modern moral and political philosophy."],
+  ["Adam Smith", "Philosopher", "Kingdom of Great Britain", "Europe", 1723, 1790, "Pioneer of modern economics examining markets, labor, and moral sentiments."],
+  ["Mary Wollstonecraft", "Reformer", "Kingdom of Great Britain", "Europe", 1759, 1797, "Early feminist philosopher advocating equal education for women."],
+  ["Johann Sebastian Bach", "Artist", "Holy Roman Empire", "Europe", 1685, 1750, "Baroque composer perfecting polyphonic counterpoint and keyboard repertoire."],
+  ["Wolfgang Amadeus Mozart", "Artist", "Holy Roman Empire", "Europe", 1756, 1791, "Prolific classical composer shaping opera, symphonies, and chamber music."],
+  ["Ludwig van Beethoven", "Artist", "German Confederation", "Europe", 1770, 1827, "Revolutionary composer bridging Classical architecture and Romantic emotion."],
+  ["Rembrandt", "Artist", "Dutch Republic", "Europe", 1606, 1669, "Master of light, psychological portraiture, and Golden Age etching."],
+  ["Johannes Vermeer", "Artist", "Dutch Republic", "Europe", 1632, 1675, "Painter of luminous domestic interiors and optical clarity."],
+  ["Vincent van Gogh", "Artist", "Netherlands", "Europe", 1853, 1890, "Post-Impressionist painter transforming color and emotional brushwork."],
+  ["Pablo Picasso", "Artist", "Spain", "Europe", 1881, 1973, "Co-founder of Cubism reshaping 20th-century visual abstraction."],
+  ["Claude Monet", "Artist", "French Republic", "Europe", 1840, 1926, "Founder of Impressionism capturing ephemeral light on water and landscapes."],
+  ["Frida Kahlo", "Artist", "Mexican Republic", "Americas", 1907, 1954, "Painter uniting surreal symbolism with Mexican folk heritage and autobiography.", "Frida Kahlo"],
+  ["Ada Lovelace", "Mathematician", "British Empire", "Europe", 1815, 1852, "Mathematician writing the world\u2019s first algorithm for a general computing engine."],
+  ["Charles Babbage", "Scientist", "British Empire", "Europe", 1791, 1871, "Inventor conceiving the programmable Analytical Engine precursor to computers."],
+  ["Michael Faraday", "Scientist", "British Empire", "Europe", 1791, 1867, "Experimentalist discovering electromagnetic induction and electric motor principles."],
+  ["James Clerk Maxwell", "Scientist", "British Empire", "Europe", 1831, 1879, "Physicist unifying electricity, magnetism, and light in four equations."],
+  ["Charles Darwin", "Scientist", "British Empire", "Europe", 1809, 1882, "Naturalist proposing evolution through natural selection."],
+  ["Louis Pasteur", "Scientist", "French Republic", "Europe", 1822, 1895, "Microbiologist advancing vaccination, pasteurization, and germ theory."],
+  ["Dmitri Mendeleev", "Scientist", "Russian Empire", "Europe", 1834, 1907, "Chemist formulating the predictive Periodic Table of chemical elements."],
+  ["Marie Curie", "Scientist", "Poland / France", "Europe", 1867, 1934, "First person winning two Nobel Prizes in separate sciences for radioactivity research."],
+  ["Albert Einstein", "Scientist", "Germany / Switzerland / US", "Europe", 1879, 1955, "Physicist transforming space, time, and energy with relativity and photoelectric laws."],
+  ["Niels Bohr", "Scientist", "Denmark", "Europe", 1885, 1962, "Quantum physicist modeling atomic energy shells and complementarity."],
+  ["Werner Heisenberg", "Scientist", "Germany", "Europe", 1901, 1976, "Physicist formulating quantum matrix mechanics and the uncertainty principle."],
+  ["Erwin Schr\xF6dinger", "Scientist", "Austria", "Europe", 1887, 1961, "Physicist deriving the foundational wave equation of quantum systems."],
+  ["Alan Turing", "Mathematician", "United Kingdom", "Europe", 1912, 1954, "Founder of theoretical computer science, universal Turing machines, and AI inquiry."],
+  ["Rosalind Franklin", "Scientist", "United Kingdom", "Europe", 1920, 1958, "X-ray crystallographer capturing Photo 51 crucial to DNA double-helix discovery."],
+  ["Emmy Noether", "Mathematician", "Germany", "Europe", 1882, 1935, "Algebraist proving Noether\u2019s theorem connecting symmetry and conservation laws."],
+  ["Carl Friedrich Gauss", "Mathematician", "German Confederation", "Europe", 1777, 1855, "\u201CPrince of Mathematicians\u201D advancing number theory, magnetism, and non-Euclidean geometry."],
+  ["Leonhard Euler", "Mathematician", "Switzerland / Russia", "Europe", 1707, 1783, "Prolific mathematician shaping graph theory, topology, and analysis notation."],
+  ["Nikola Tesla", "Scientist", "Serbia / Austrian Empire", "Europe", 1856, 1943, "Inventor pioneering alternating-current power grids, induction motors, and radio."],
+  ["Guglielmo Marconi", "Scientist", "Italy", "Europe", 1874, 1937, "Engineer pioneering transatlantic wireless telegraphy and radio broadcasting."],
+  ["Tim Berners-Lee", "Scientist", "United Kingdom", "Europe", 1955, 2026, "Computer scientist inventing the World Wide Web, HTTP, and HTML."],
+  ["Stephen Hawking", "Scientist", "United Kingdom", "Europe", 1942, 2018, "Cosmologist theorizing black hole radiation and popularizing theoretical physics."],
+  ["Leo Tolstoy", "Writer", "Russian Empire", "Europe", 1828, 1910, "Novelist crafting War and Peace and Anna Karenina on moral conscience."],
+  ["Fyodor Dostoevsky", "Writer", "Russian Empire", "Europe", 1821, 1881, "Psychological novelist probing free will, guilt, and existential ethics."],
+  ["Victor Hugo", "Writer", "French Republic", "Europe", 1802, 1885, "Author of Les Mis\xE9rables and champion of heritage preservation in Paris."],
+  ["Jane Austen", "Writer", "United Kingdom", "Europe", 1775, 1817, "Acute social novelist transforming modern narrative irony and realism."],
+  ["Mary Shelley", "Writer", "United Kingdom", "Europe", 1797, 1851, "Author of Frankenstein, founding modern speculative science fiction."],
+  ["Franz Kafka", "Writer", "Bohemia / Austria-Hungary", "Europe", 1883, 1924, "Modernist writer portraying bureaucratic alienation and existential absurdity."],
+  ["Elizabeth I", "Ruler", "Kingdom of England", "Europe", 1533, 1603, "Monarch presiding over England\u2019s cultural Renaissance and maritime growth."],
+  // Asia (64)
+  ["Confucius", "Philosopher", "Zhou Dynasty", "Asia", -551, -479, "Educator shaping East Asian ethics, governance, and reciprocal civic duty."],
+  ["Laozi", "Philosopher", "Zhou Dynasty", "Asia", -600, -531, "Sage traditionally credited with the Dao De Jing on natural harmony."],
+  ["Siddhartha Gautama (Buddha)", "Philosopher", "Ancient India", "Asia", -563, -483, "Philosopher and teacher founding Buddhism\u2019s contemplative ethics of compassion.", "The Buddha"],
+  ["Sun Tzu", "Strategist", "Zhou Dynasty", "Asia", -544, -496, "General and thinker authoring The Art of War on asymmetric strategy."],
+  ["Qin Shi Huang", "Ruler", "Qin Dynasty", "Asia", -259, -210, "First Emperor unifying China, standardizing weights, script, and the Terracotta Army."],
+  ["Emperor Wu of Han", "Ruler", "Han Dynasty", "Asia", -156, -87, "Expansionist Han ruler initiating imperial Silk Road diplomacy."],
+  ["Cai Lun", "Scientist", "Han Dynasty", "Asia", 50, 121, "Official refining lightweight bark-and-fiber papermaking."],
+  ["Zhang Heng", "Scientist", "Han Dynasty", "Asia", 78, 139, "Polymath inventing the world\u2019s earliest documented directional seismoscope."],
+  ["Bi Sheng", "Scientist", "Song Dynasty", "Asia", 990, 1051, "Artisan inventing ceramic movable-type printing four centuries before Gutenberg."],
+  ["Shen Kuo", "Scientist", "Song Dynasty", "Asia", 1031, 1095, "Polymath describing true-north compass navigation and geological erosion."],
+  ["Zheng He", "Explorer", "Ming Dynasty", "Asia", 1371, 1433, "Admiral leading massive treasure-fleet voyages across the Indian Ocean to East Africa."],
+  ["Empress Wu Zetian", "Ruler", "Tang Dynasty", "Asia", 624, 705, "Only reigning female emperor of China reforming civil service examinations."],
+  ["Li Bai", "Writer", "Tang Dynasty", "Asia", 701, 762, "Romantic Tang poet celebrated for vivid imagery of nature and wandering."],
+  ["Du Fu", "Writer", "Tang Dynasty", "Asia", 712, 770, "\u201CPoet-Historian\u201D capturing empathy and social realism across Tang China."],
+  ["Kublai Khan", "Ruler", "Yuan Dynasty", "Asia", 1215, 1294, "Emperor linking East Asian ports with Eurasian caravan networks."],
+  ["Genghis Khan", "Strategist", "Mongol Empire", "Asia", 1162, 1227, "Founder of the Mongol Empire connecting Eurasian trade, relay post, and diplomacy."],
+  ["Ashoka the Great", "Ruler", "Maurya Empire", "Asia", -304, -232, "Emperor turning from conquest toward nonviolence, hospitals, and stone edicts.", "Ashoka"],
+  ["Aryabhata", "Mathematician", "Gupta Empire", "Asia", 476, 550, "Astronomer proposing Earth\u2019s axial rotation and advancing decimal trigonometry."],
+  ["Brahmagupta", "Mathematician", "Classical India", "Asia", 598, 668, "First mathematician formalizing arithmetic rules for zero and negative numbers."],
+  ["Sushruta", "Scientist", "Ancient India", "Asia", -600, -500, "Ancient surgeon documenting reconstructive procedures and surgical instruments."],
+  ["Charaka", "Scientist", "Kushan Empire", "Asia", 100, 200, "Author of the foundational Charaka Samhita treatise on internal medicine."],
+  ["Chanakya (Kautilya)", "Philosopher", "Maurya Empire", "Asia", -375, -283, "Strategist authoring the Arthashastra on economics, law, and statecraft."],
+  ["Kalidasa", "Writer", "Gupta Empire", "Asia", 350, 420, "Classical Sanskrit dramatist and poet of Shakuntala."],
+  ["Srinivasa Ramanujan", "Mathematician", "Modern India", "Asia", 1887, 1920, "Intuitive genius uncovering groundbreaking infinite series and partition identities."],
+  ["C. V. Raman", "Scientist", "Modern India", "Asia", 1888, 1970, "Nobel physicist discovering inelastic light scattering (the Raman effect)."],
+  ["Akbar the Great", "Ruler", "Mughal Empire", "Asia", 1542, 1605, "Emperor championing interfaith dialogue, arts, and administrative reform.", "Akbar"],
+  ["Shah Jahan", "Ruler", "Mughal Empire", "Asia", 1592, 1666, "Patron commissioning the white marble Taj Mahal and Red Fort."],
+  ["Ustad Ahmad Lahori", "Architect", "Mughal Empire", "Asia", 1580, 1649, "Chief architect traditionally credited with designing the Taj Mahal complex."],
+  ["Rabindranath Tagore", "Writer", "Modern India", "Asia", 1861, 1941, "First non-European Nobel laureate in Literature, composer, and educator."],
+  ["Mahatma Gandhi", "Reformer", "Modern India", "Asia", 1869, 1948, "Leader inspiring global civil rights movements through nonviolent satyagraha."],
+  ["B. R. Ambedkar", "Reformer", "Modern India", "Asia", 1891, 1956, "Principal architect of India\u2019s constitution championing equal civic rights."],
+  ["Ulugh Beg", "Scientist", "Timurid Empire", "Asia", 1394, 1449, "Astronomer-prince measuring the sidereal year with extraordinary precision in Samarkand."],
+  ["Timur (Tamerlane)", "Strategist", "Timurid Empire", "Asia", 1336, 1405, "Conqueror transforming Samarkand into a monumental center of tiled architecture."],
+  ["Ali-Shir Nava\u2019i", "Writer", "Timurid Empire", "Asia", 1441, 1501, "Poet and statesman elevating Chagatai Turkic literature across Central Asia."],
+  ["Mahmud al-Kashgari", "Writer", "Karakhanid Khanate", "Asia", 1005, 1102, "Lexicographer compiling D\u012Bw\u0101n Lugh\u0101t al-Turk, the first Turkic dictionary and world map."],
+  ["Yusuf Khass Hajib", "Philosopher", "Karakhanid Khanate", "Asia", 1017, 1077, "Author of Kutadgu Bilig, foundational mirror-for-princes treatise on just governance."],
+  ["Sejong the Great", "Ruler", "Joseon Dynasty", "Asia", 1397, 1450, "Korean king sponsoring the scientific Hangul alphabet, sundials, and rain gauges."],
+  ["Yi Sun-sin", "Strategist", "Joseon Dynasty", "Asia", 1545, 1598, "Naval admiral famous for turtle-ship design and unbeaten defensive tactics."],
+  ["Jang Yeong-sil", "Scientist", "Joseon Dynasty", "Asia", 1390, 1450, "Inventor creating Korea\u2019s earliest automated water clocks and astronomical globes."],
+  ["Murasaki Shikibu", "Writer", "Nara & Heian Japan", "Asia", 973, 1014, "Author of The Tale of Genji, considered the world\u2019s earliest full novel."],
+  ["Katsushika Hokusai", "Artist", "Tokugawa Shogunate", "Asia", 1760, 1849, "Woodblock master creating The Great Wave off Kanagawa.", "Hokusai"],
+  ["Matsuo Bash\u014D", "Writer", "Tokugawa Shogunate", "Asia", 1644, 1694, "Poet perfecting the meditative haiku form across walking journals."],
+  ["Oda Nobunaga", "Strategist", "Tokugawa / Sengoku Japan", "Asia", 1534, 1582, "Statesman initiating the political unification of early modern Japan."],
+  ["Tokugawa Ieyasu", "Ruler", "Tokugawa Shogunate", "Asia", 1543, 1616, "Shogun establishing over 250 years of urban stability and literacy in Edo."],
+  ["Suryavarman II", "Ruler", "Khmer Empire", "Asia", 1095, 1150, "Khmer king commissioning the monumental sandstone complex of Angkor Wat."],
+  ["Jayavarman VII", "Ruler", "Khmer Empire", "Asia", 1122, 1218, "Builder of Angkor Thom, Bayon faces, hospitals, and stone roadhouses."],
+  ["Tu Youyou", "Scientist", "Modern China", "Asia", 1930, 2026, "Nobel laureate isolating artemisinin malaria therapy inspired by classical texts."],
+  ["Kalpana Chawla", "Explorer", "Modern India / US", "Asia", 1962, 2003, "First woman of Indian origin flying into orbit as an aerospace engineer."],
+  ["Subrahmanyan Chandrasekhar", "Scientist", "Modern India / US", "Asia", 1910, 1995, "Astrophysicist determining the mass limit of white dwarf stars."],
+  ["Homi J. Bhabha", "Scientist", "Modern India", "Asia", 1909, 1966, "Theoretical physicist pioneering nuclear science institutions in India."],
+  ["Rani Lakshmibai", "Strategist", "Modern India", "Asia", 1828, 1858, "Queen of Jhansi remembered for fearless civic defense."],
+  ["Xuanzang", "Explorer", "Tang Dynasty", "Asia", 602, 664, "Scholar-monk journeying overland to India and translating hundreds of manuscripts."],
+  ["Wang Xizhi", "Artist", "Eastern Jin China", "Asia", 303, 361, "Celebrated master of expressive East Asian brush calligraphy."],
+  ["Gajah Mada", "Strategist", "Majapahit Empire", "Asia", 1290, 1364, "Prime minister unifying the Indonesian archipelago under Majapahit."],
+  ["R. A. Kartini", "Reformer", "Modern Indonesia", "Asia", 1879, 1904, "Educator championing girls\u2019 schooling and women\u2019s empowerment in Java.", "Kartini"],
+  ["Jos\xE9 Rizal", "Reformer", "Modern Philippines", "Asia", 1861, 1896, "Polymath ophthalmologist and novelist inspiring peaceful civic reform."],
+  ["Chien-Shiung Wu", "Scientist", "Modern China / US", "Asia", 1912, 1997, "Experimental physicist confirming parity violation in weak nuclear interactions."],
+  ["Yang Chen-Ning", "Scientist", "Modern China", "Asia", 1922, 2026, "Nobel laureate co-developing Yang\u2013Mills gauge field theory."],
+  ["Hideki Yukawa", "Scientist", "Modern Japan", "Asia", 1907, 1981, "Japan\u2019s first Nobel laureate predicting the meson force carrier."],
+  ["Satoshi Nakamoto (pseud.)", "Scientist", "Contemporary Global", "Asia", 1975, 2026, "Anonymous architect publishing the decentralized ledger consensus paper.", "Satoshi Nakamoto"],
+  ["Sun Yat-sen", "Reformer", "Modern China", "Asia", 1866, 1925, "Physician and statesman advocating constitutional republican modernization."],
+  ["Emperor Meiji", "Ruler", "Modern Japan", "Asia", 1852, 1912, "Monarch overseeing Japan\u2019s rapid industrial and scientific modernization."],
+  ["King Seondeok", "Ruler", "Silla Kingdom", "Asia", 606, 647, "Queen building Cheomseongdae, East Asia\u2019s oldest surviving astronomical tower.", "Queen Seondeok of Silla"],
+  ["Bilge Khagan", "Ruler", "G\xF6kt\xFCrk Khaganate", "Asia", 683, 734, "Leader whose carved Orkhon inscriptions record early Turkic statecraft."],
+  // Africa (34)
+  ["Mansa Musa", "Ruler", "Mali Empire", "Africa", 1280, 1337, "Malinese emperor funding libraries, architects, and mosques across Timbuktu."],
+  ["Sundiata Keita", "Ruler", "Mali Empire", "Africa", 1217, 1255, "Founder of Mali credited with the oral Kouroukan Fouga civic charter."],
+  ["Askia Muhammad I", "Ruler", "Songhai Empire", "Africa", 1443, 1538, "Administrator reviving Timbuktu\u2019s university network and standardized weights."],
+  ["Ahmad Baba al-Timbukti", "Philosopher", "Songhai Empire", "Africa", 1556, 1627, "Prolific West African jurist and scholar preserving thousands of manuscripts."],
+  ["Piankhi (Piye)", "Ruler", "Kingdom of Kush", "Africa", -750, -714, "Nubian pharaoh uniting the entire Nile valley from Kush to the Delta.", "Piye"],
+  ["Queen Amanirenas", "Strategist", "Kingdom of Kush", "Africa", -60, -10, "Kandake queen defending Meroitic independence against Roman legions."],
+  ["King Ezana", "Ruler", "Kingdom of Aksum", "Africa", 320, 360, "Aksumite ruler issuing trilingual stone inscriptions and expanding Red Sea trade."],
+  ["Emperor Lalibela", "Architect", "Ethiopian Empire", "Africa", 1150, 1221, "Patron carving eleven monolithic churches directly down into volcanic bedrock."],
+  ["Queen Amina of Zazzau", "Strategist", "Hausa Kingdoms", "Africa", 1533, 1610, "Strategist fortifying Hausa caravan cities with massive earthen ramparts.", "Amina"],
+  ["Yaa Asantewaa", "Strategist", "Ashanti Empire", "Africa", 1840, 1921, "Queen Mother leading spirited defense of Ashanti sovereignty."],
+  ["Nzinga of Ndongo", "Ruler", "Ndongo / Matamba", "Africa", 1583, 1663, "Skilled diplomat and strategist resisting Portuguese expansion for decades."],
+  ["Shaka Zulu", "Strategist", "Zulu Kingdom", "Africa", 1787, 1828, "Leader unifying southern African clans with disciplined tactical formations.", "Shaka"],
+  ["Queen Ranavalona III", "Ruler", "Merina Kingdom", "Africa", 1861, 1917, "Final sovereign of Madagascar championing national schooling and diplomacy."],
+  ["Idris Alooma", "Ruler", "Kanem\u2013Bornu Empire", "Africa", 1542, 1603, "Statesman reforming administration, diplomacy, and Saharan trade security."],
+  ["Oba Ewuare", "Ruler", "Kingdom of Benin", "Africa", 1410, 1473, "King planning Benin City\u2019s massive boulevards, walls, and brass-casting guilds."],
+  ["Usman dan Fodio", "Reformer", "Sokoto Caliphate", "Africa", 1754, 1817, "Scholar and poet promoting widespread literacy and legal reform in West Africa."],
+  ["Nana Asma\u2019u", "Writer", "Sokoto Caliphate", "Africa", 1793, 1864, "Multilingual poet and pioneer of women\u2019s community education networks."],
+  ["Nelson Mandela", "Reformer", "Modern South Africa", "Africa", 1918, 2013, "Statesman leading peaceful transition to democratic equality and reconciliation."],
+  ["Wangari Maathai", "Reformer", "Modern Kenya", "Africa", 1940, 2011, "First African woman winning the Nobel Peace Prize through ecological restoration."],
+  ["Chinua Achebe", "Writer", "Modern Nigeria", "Africa", 1930, 2013, "Novelist of Things Fall Apart reshaping global postcolonial literature."],
+  ["Wole Soyinka", "Writer", "Modern Nigeria", "Africa", 1934, 2026, "First African Nobel laureate in Literature celebrating Yoruba drama and civic courage."],
+  ["Desmond Tutu", "Reformer", "Modern South Africa", "Africa", 1931, 2021, "Human rights leader chairing truth and reconciliation initiatives."],
+  ["Cheikh Anta Diop", "Philosopher", "Modern Senegal", "Africa", 1923, 1986, "Historian, physicist, and anthropologist researching African civilizational heritage."],
+  ["Miriam Makeba", "Artist", "Modern South Africa", "Africa", 1932, 2008, "Grammy-winning vocalist bringing African music and anti-apartheid advocacy worldwide."],
+  ["Haile Selassie", "Ruler", "Ethiopian Empire", "Africa", 1892, 1975, "Emperor founding modern schools and co-founding the Organisation of African Unity."],
+  ["Osei Tutu I", "Ruler", "Ashanti Empire", "Africa", 1660, 1717, "Co-founder uniting the Ashanti confederation around Kumasi.", "Osei Tutu"],
+  ["Taharqa", "Ruler", "Kingdom of Kush", "Africa", -721, -664, "Nubian pharaoh sponsoring major restorations at Karnak and Jebel Barkal."],
+  ["Kofi Annan", "Reformer", "Modern Ghana", "Africa", 1938, 2018, "UN Secretary-General awarded the Nobel Peace Prize for global diplomacy."],
+  ["Kwame Nkrumah", "Reformer", "Modern Ghana", "Africa", 1909, 1972, "First leader of independent Ghana advocating Pan-African solidarity."],
+  ["Queen Makeda", "Ruler", "Kingdom of Aksum", "Africa", -1e3, -940, "Foundational sovereign remembered in Ethiopian Kebra Nagast tradition.", "Queen of Sheba"],
+  ["King Mansa Sulayman", "Ruler", "Mali Empire", "Africa", 1300, 1360, "Ruler praised by Ibn Battuta for civic justice and stable trans-Saharan trade.", "Sulayman of Mali"],
+  ["Ewuare II (Heritage)", "Ruler", "Kingdom of Benin", "Africa", 1953, 2026, "Custodian preserving royal Benin bronzes and palace oral archives.", "Ewuare II"],
+  ["Saint Augustine", "Philosopher", "Roman North Africa", "Africa", 354, 430, "Philosopher born in Tagaste shaping Western theories of memory, time, and ethics.", "Augustine of Hippo"],
+  ["Terence", "Writer", "Roman North Africa", "Africa", -195, -159, "Carthage-born playwright famed for humanist Latin comedy.", "Terence"],
+  // Americas (52)
+  ["Pachacuti", "Ruler", "Inca Empire (Tawantinsuyu)", "Americas", 1418, 1471, "Emperor rebuilding Cusco and initiating monumental Machu Picchu stonework."],
+  ["Moctezuma II", "Ruler", "Aztec (Mexica) Empire", "Americas", 1466, 1520, "Ruler overseeing Tenochtitlan at peak urban engineering and trade."],
+  ["Nezahualcoyotl", "Philosopher", "Texcoco / Aztec", "Americas", 1402, 1472, "Poet-king engineering dikes, botanical gardens, and legal codes across Mexico Valley."],
+  ["Pakal the Great", "Ruler", "Maya Civilization", "Americas", 603, 683, "Ruler of Palenque transforming the city with inscribed temples and astronomical tombs.", "K'inich Janaab' Pakal"],
+  ["Sor Juana In\xE9s de la Cruz", "Writer", "Colonial Mexico", "Americas", 1648, 1695, "Baroque scholar and poet championing women\u2019s right to scientific and literary study."],
+  ["Toussaint Louverture", "Strategist", "Haiti", "Americas", 1743, 1803, "Leader spearheading the Haitian Revolution achieving emancipation and independence."],
+  ["Sim\xF3n Bol\xEDvar", "Strategist", "Gran Colombia", "Americas", 1783, 1830, "Statesman liberating multiple South American republics."],
+  ["Jos\xE9 de San Mart\xEDn", "Strategist", "Argentina / Peru", "Americas", 1778, 1850, "General crossing the Andes to advance South American independence."],
+  ["George Washington", "Ruler", "United States", "Americas", 1732, 1799, "First US President setting enduring precedent by peacefully relinquishing power."],
+  ["Benjamin Franklin", "Scientist", "United States", "Americas", 1706, 1790, "Polymath inventing bifocals, lightning rods, and civic lending libraries."],
+  ["Thomas Jefferson", "Reformer", "United States", "Americas", 1743, 1826, "Drafter of the Declaration of Independence and architect of Monticello."],
+  ["Abraham Lincoln", "Ruler", "United States", "Americas", 1809, 1865, "President preserving constitutional union and abolishing chattel slavery."],
+  ["Harriet Tubman", "Reformer", "United States", "Americas", 1822, 1913, "Abolitionist guiding scores to freedom along the Underground Railroad."],
+  ["Frederick Douglass", "Reformer", "United States", "Americas", 1817, 1895, "Orator, writer, and statesman advancing abolition and universal suffrage."],
+  ["Sojourner Truth", "Reformer", "United States", "Americas", 1797, 1883, "Advocate championing abolition and women\u2019s civic equality."],
+  ["Martin Luther King Jr.", "Reformer", "United States", "Americas", 1929, 1968, "Civil rights leader mobilizing nonviolent resistance for racial justice."],
+  ["Rosa Parks", "Reformer", "United States", "Americas", 1913, 2005, "Activist whose quiet refusal catalyzed the Montgomery Bus Boycott."],
+  ["George Washington Carver", "Scientist", "United States", "Americas", 1864, 1943, "Agricultural scientist revolutionizing sustainable crop rotation and soil renewal."],
+  ["Katherine Johnson", "Mathematician", "United States", "Americas", 1918, 2020, "NASA mathematician verifying orbital trajectories for Apollo Moon missions."],
+  ["Grace Hopper", "Scientist", "United States", "Americas", 1906, 1992, "Computer pioneer inventing the first compiler and shaping COBOL programming."],
+  ["Margaret Hamilton", "Scientist", "United States", "Americas", 1936, 2026, "Software engineer leading Apollo onboard flight control software design."],
+  ["Richard Feynman", "Scientist", "United States", "Americas", 1918, 1988, "Nobel physicist clarifying quantum electrodynamics and scientific curiosity."],
+  ["Carl Sagan", "Scientist", "United States", "Americas", 1934, 1996, "Astrophysicist communicating planetary science and the Pale Blue Dot perspective."],
+  ["Edwin Hubble", "Scientist", "United States", "Americas", 1889, 1953, "Astronomer demonstrating galaxies beyond the Milky Way and cosmic expansion."],
+  ["Vera Rubin", "Scientist", "United States", "Americas", 1928, 2016, "Astronomer uncovering galaxy rotation curves providing dark matter evidence."],
+  ["Linus Pauling", "Scientist", "United States", "Americas", 1901, 1994, "Quantum chemist winning unshared Nobel Prizes in Chemistry and Peace."],
+  ["Barbara McClintock", "Scientist", "United States", "Americas", 1902, 1992, "Geneticist discovering mobile genetic elements (transposons)."],
+  ["Rachel Carson", "Scientist", "United States", "Americas", 1907, 1964, "Marine biologist launching modern environmental stewardship with Silent Spring."],
+  ["Wright Brothers", "Scientist", "United States", "Americas", 1867, 1948, "Engineers achieving the first controlled powered heavier-than-air flights in 1903.", "Wright brothers"],
+  ["Thomas Edison", "Scientist", "United States", "Americas", 1847, 1931, "Prolific inventor advancing electric lighting, phonographs, and motion pictures."],
+  ["Alexander Graham Bell", "Scientist", "Canada / US", "Americas", 1847, 1922, "Inventor patenting the practical electric telephone and acoustic aids."],
+  ["Amelia Earhart", "Explorer", "United States", "Americas", 1897, 1937, "Pioneering aviator setting solo transatlantic flight records."],
+  ["Neil Armstrong", "Explorer", "United States", "Americas", 1930, 2012, "Astronaut becoming the first human to walk on the Moon in 1969."],
+  ["Sally Ride", "Explorer", "United States", "Americas", 1951, 2012, "Physicist and first American woman to launch into Earth orbit."],
+  ["Frank Lloyd Wright", "Architect", "United States", "Americas", 1867, 1959, "Architect integrating organic geometry with natural landscapes."],
+  ["Oscar Niemeyer", "Architect", "Empire & Republic of Brazil", "Americas", 1907, 2012, "Modernist architect sculpting the iconic concrete curves of Bras\xEDlia."],
+  ["Gabriel Garc\xEDa M\xE1rquez", "Writer", "Colombia", "Americas", 1927, 2014, "Nobel laureate crafting One Hundred Years of Solitude."],
+  ["Jorge Luis Borges", "Writer", "Argentina", "Americas", 1899, 1986, "Master of labyrinthine short fiction exploring infinity and libraries."],
+  ["Pablo Neruda", "Writer", "Chile", "Americas", 1904, 1973, "Nobel poet celebrating Latin American nature, love, and history."],
+  ["Gabriela Mistral", "Writer", "Chile", "Americas", 1889, 1957, "First Latin American Nobel laureate in Literature and educator."],
+  ["Diego Rivera", "Artist", "Mexican Republic", "Americas", 1886, 1957, "Muralist portraying Mexico\u2019s indigenous and industrial heritage."],
+  ["Mark Twain", "Writer", "United States", "Americas", 1835, 1910, "Humorist and novelist illuminating 19th-century American life."],
+  ["Emily Dickinson", "Writer", "United States", "Americas", 1830, 1886, "Lyric poet innovating slant rhyme and concise metaphysical imagery."],
+  ["Toni Morrison", "Writer", "United States", "Americas", 1931, 2019, "Nobel laureate probing memory, community, and heritage in America."],
+  ["Maya Angelou", "Writer", "United States", "Americas", 1928, 2014, "Poet, memoirist, and civil rights voice inspiring global readers."],
+  ["Edgar Allan Poe", "Writer", "United States", "Americas", 1809, 1849, "Author pioneering gothic literature and modern detective fiction."],
+  ["Santos Dumont", "Explorer", "Empire & Republic of Brazil", "Americas", 1873, 1932, "Brazilian aviation pioneer flying powered dirigibles and early monoplanes in Paris.", "Alberto Santos-Dumont"],
+  ["Mario Molina", "Scientist", "Mexican Republic", "Americas", 1943, 2020, "Nobel chemist alerting humanity to ozone layer depletion."],
+  ["Carlos Finlay", "Scientist", "Cuba", "Americas", 1833, 1915, "Epidemiologist identifying mosquitoes as vectors of yellow fever."],
+  ["Hiawatha", "Reformer", "Haudenosaunee Confederacy", "Americas", 1400, 1470, "Co-founder uniting five nations into a lasting democratic confederacy."],
+  ["Sequoyah", "Reformer", "Cherokee Nation", "Americas", 1770, 1843, "Silversmith independently inventing the Cherokee syllabary writing system."],
+  ["Chief Seattle", "Philosopher", "Duwamish / Suquamish", "Americas", 1786, 1866, "Pacific Northwest leader remembered for eloquent ecological stewardship."],
+  // Oceania (12)
+  ["Tupaia", "Explorer", "Polynesian Voyagers", "Oceania", 1725, 1770, "Raiatean master navigator mapping dozens of Pacific islands from celestial memory."],
+  ["Ernest Rutherford", "Scientist", "New Zealand", "Oceania", 1871, 1937, "Father of nuclear physics discovering the atomic nucleus and proton."],
+  ["Kate Sheppard", "Reformer", "New Zealand", "Oceania", 1848, 1934, "Leader helping New Zealand become the first nation with women\u2019s suffrage."],
+  ["Edmund Hillary", "Explorer", "New Zealand", "Oceania", 1919, 2008, "Mountaineer completing the first confirmed ascent of Everest alongside Tenzing Norgay."],
+  ["David Unaipon", "Scientist", "Aboriginal Australian Cultures", "Oceania", 1872, 1967, "Ngarrindjeri inventor, author, and advocate improving mechanical shears."],
+  ["Albert Namatjira", "Artist", "Aboriginal Australian Cultures", "Oceania", 1902, 1959, "Watercolor master transforming depictions of Central Australia\u2019s MacDonnell Ranges."],
+  ["Queen Lili\u02BBuokalani", "Ruler", "Hawaiian Kingdom", "Oceania", 1838, 1917, "Final sovereign of Hawaii and composer of Aloha \u02BBOe.", "Lili\u02BBuokalani"],
+  ["King Kamehameha I", "Ruler", "Hawaiian Kingdom", "Oceania", 1758, 1819, "Unifier of the Hawaiian Islands authoring the humane Law of the Splintered Paddle.", "Kamehameha I"],
+  ["Elizabeth Blackburn", "Scientist", "Australia / US", "Oceania", 1948, 2026, "Nobel biologist discovering telomerase enzymes safeguarding chromosome ends."],
+  ["Howard Florey", "Scientist", "Australia", "Oceania", 1898, 1968, "Nobel pharmacologist leading the mass clinical development of penicillin."],
+  ["Patrick White", "Writer", "Australia", "Oceania", 1912, 1990, "Australian Nobel laureate crafting sweeping modernist epics."],
+  ["Katherine Mansfield", "Writer", "New Zealand", "Oceania", 1888, 1923, "Pioneering modernist short-story writer celebrated for delicate clarity."]
+];
+function slugify2(input) {
+  return input.toLowerCase().replace(/[’'`]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
-async function askAssistant(store, input) {
-  const lang = detectLanguage(input.question, input.language);
-  let loc = null;
-  let suggestions = [];
-  if (input.locationId) {
-    const found = store.findLocationByKey(input.locationId);
-    if (found && !found.quarantine) loc = found;
-  }
-  if (!loc) {
-    const res = findNamedLocations(input.question, store);
-    loc = res.best;
-    suggestions = res.suggestions;
-  }
-  if (!loc) {
-    return {
-      answer: localizedNoMatch(lang),
-      mode: "extractive_fallback",
-      provider: null,
-      locationId: null,
-      locationName: null,
-      citations: [],
-      uncertainties: ["No matching location record was identified in the database."],
-      suggestions: [...store.locations.values()].filter((l) => !l.quarantine).slice(0, 3).map((l) => ({ id: l.id, slug: l.slug, name: l.officialName })),
-      language: lang
-    };
-  }
-  try {
-    const aiAnswer = await callConfiguredAiProvider(input.question, loc, lang, store, input.history);
-    if (aiAnswer) return aiAnswer;
-  } catch {
-    return buildExtractiveAnswer(
-      loc,
-      input.question,
-      lang,
-      store,
-      "Configured AI provider was unavailable; degraded gracefully to database extractive fallback.",
-      suggestions
-    );
-  }
-  return buildExtractiveAnswer(loc, input.question, lang, store, void 0, suggestions);
-}
-
-// server/services/worldExplorer.ts
-var USER_AGENT = process.env.WIKIDATA_USER_AGENT || "HeritageAR-GlobalAtlas/1.0 (https://heritagear.local)";
-var cache = /* @__PURE__ */ new Map();
-var TTL_MS = 15 * 60 * 1e3;
-var GEOM_TTL_MS = 60 * 60 * 1e3;
-function getCached(key) {
-  const hit = cache.get(key);
-  if (!hit || hit.expiresAt < Date.now()) {
-    cache.delete(key);
-    return null;
-  }
-  return hit.data;
-}
-function setCached(key, data, ttl = TTL_MS) {
-  if (cache.size > 1e3) {
-    const oldest = cache.keys().next().value;
-    if (oldest) cache.delete(oldest);
-  }
-  cache.set(key, { expiresAt: Date.now() + ttl, data });
-}
-function weatherLabel(code) {
-  if (code === 0) return "Clear sky";
-  if (code === 1 || code === 2) return "Partly cloudy";
-  if (code === 3) return "Overcast";
-  if (code === 45 || code === 48) return "Misty / Fog";
-  if (code >= 51 && code <= 57) return "Light drizzle";
-  if (code >= 61 && code <= 67) return "Rain";
-  if (code >= 71 && code <= 77) return "Snow";
-  if (code >= 80 && code <= 82) return "Passing showers";
-  if (code >= 95) return "Thunderstorm";
-  return "Variable conditions";
-}
-async function safeJson(url, timeoutMs = 4500, init) {
-  try {
-    const res = await fetch(url, {
-      ...init,
-      headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "application/json",
-        ...init?.headers ?? {}
-      },
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-async function fetchLiveWeather(lat, lng) {
-  const roundedKey = `wx:${lat.toFixed(2)},${lng.toFixed(2)}`;
-  const cached = getCached(roundedKey);
-  if (cached) return cached;
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,cloud_cover,wind_speed_10m`;
-  const data = await safeJson(url, 3800);
-  if (!data?.current) return null;
-  const c = data.current;
-  const out = {
-    temperatureC: Math.round(c.temperature_2m * 10) / 10,
-    feelsLikeC: Math.round(c.apparent_temperature * 10) / 10,
-    windKmh: Math.round(c.wind_speed_10m * 10) / 10,
-    humidityPct: Math.round(c.relative_humidity_2m),
-    cloudCoverPct: Math.round(c.cloud_cover),
-    isDay: c.is_day === 1,
-    weatherCode: c.weather_code,
-    conditionLabel: weatherLabel(c.weather_code),
-    observedAt: c.time
-  };
-  setCached(roundedKey, out);
-  return out;
-}
-async function searchWikiBestTitle(query, wikiLang) {
-  const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=3&format=json&origin=*`;
-  const data = await safeJson(url, 3500);
-  return data?.query?.search?.[0]?.title ?? null;
-}
-async function fetchWikiSummary(title, lang, contextHint) {
-  const wikiLang = lang || "en";
-  const tryLang = async (l, t) => {
-    const url = `https://${l}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(t.replace(/\s+/g, "_"))}`;
-    const res2 = await safeJson(url, 3600);
-    if (res2?.extract && res2.type !== "disambiguation") {
-      return { ...res2, langUsed: l };
-    }
-    return null;
-  };
-  let res = await tryLang(wikiLang, title);
-  if (res) return res;
-  const searchTerm = contextHint ? `${title} ${contextHint}` : title;
-  const bestPrimary = await searchWikiBestTitle(searchTerm, wikiLang);
-  if (bestPrimary) {
-    res = await tryLang(wikiLang, bestPrimary);
-    if (res) return res;
-  }
-  if (wikiLang !== "en") {
-    res = await tryLang("en", title);
-    if (res) return res;
-    const bestEn = await searchWikiBestTitle(searchTerm, "en");
-    if (bestEn) {
-      res = await tryLang("en", bestEn);
-      if (res) return res;
-    }
-  }
-  return null;
-}
-var SKIP_HEADINGS = /* @__PURE__ */ new Set([
-  "kaynak\xE7a",
-  "kaynaklar",
-  "ayr\u0131ca bak\u0131n\u0131z",
-  "d\u0131\u015F ba\u011Flant\u0131lar",
-  "notlar",
-  "dipnotlar",
-  "galeri",
-  "references",
-  "see also",
-  "external links",
-  "notes",
-  "further reading",
-  "gallery",
-  "bibliography",
-  "citations",
-  "\u0645\u0631\u0627\u062C\u0639",
-  "\u0627\u0646\u0638\u0631 \u0623\u064A\u0636\u0627",
-  "\u0648\u0635\u0644\u0627\u062A \u062E\u0627\u0631\u062C\u064A\u0629",
-  "r\xE9f\xE9rences",
-  "voir aussi",
-  "liens externes",
-  "notes et r\xE9f\xE9rences",
-  "referencias",
-  "v\xE9ase tambi\xE9n",
-  "enlaces externos",
-  "bibliograf\xEDa",
-  "einzelnachweise",
-  "siehe auch",
-  "weblinks",
-  "literatur",
-  "note",
-  "bibliografia",
-  "voci correlate",
-  "collegamenti esterni",
-  "refer\xEAncias",
-  "ver tamb\xE9m",
-  "liga\xE7\xF5es externas",
-  "\u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F",
-  "\u0441\u043C. \u0442\u0430\u043A\u0436\u0435",
-  "\u0441\u0441\u044B\u043B\u043A\u0438",
-  "\u043B\u0438\u0442\u0435\u0440\u0430\u0442\u0443\u0440\u0430",
-  "\u53C2\u8003\u6587\u732E",
-  "\u5916\u90E8\u94FE\u63A5",
-  "\u53C2\u89C1",
-  "\u811A\u6CE8",
-  "\u95A2\u9023\u9805\u76EE",
-  "\u5916\u90E8\u30EA\u30F3\u30AF",
-  "\uAC01\uC8FC",
-  "\uAC19\uC774 \uBCF4\uAE30",
-  "\uC678\uBD80 \uB9C1\uD06C",
-  "\u0645\u0646\u0627\u0628\u0639",
-  "\u062C\u0633\u062A\u0627\u0631\u0647\u0627\u06CC \u0648\u0627\u0628\u0633\u062A\u0647",
-  "\u067E\u06CC\u0648\u0646\u062F \u0628\u0647 \u0628\u06CC\u0631\u0648\u0646",
-  "referensi",
-  "lihat pula",
-  "pranala luar",
-  "tham kh\u1EA3o",
-  "xem th\xEAm",
-  "li\xEAn k\u1EBFt ngo\xE0i",
-  "referenties",
-  "zie ook",
-  "externe links",
-  "przypisy",
-  "zobacz te\u017C",
-  "linki zewn\u0119trzne",
-  "\u043F\u0440\u0438\u043C\u0456\u0442\u043A\u0438",
-  "\u0434\u0438\u0432. \u0442\u0430\u043A\u043E\u0436",
-  "\u043F\u043E\u0441\u0438\u043B\u0430\u043D\u043D\u044F",
-  "\u03C0\u03B1\u03C1\u03B1\u03C0\u03BF\u03BC\u03C0\u03AD\u03C2",
-  "\u03B4\u03B5\u03AF\u03C4\u03B5 \u03B5\u03C0\u03AF\u03C3\u03B7\u03C2",
-  "\u03B5\u03BE\u03C9\u03C4\u03B5\u03C1\u03B9\u03BA\u03BF\u03AF \u03C3\u03CD\u03BD\u03B4\u03B5\u03C3\u03BC\u03BF\u03B9",
-  "referenser",
-  "se \xE4ven",
-  "externa l\xE4nkar",
-  "\u0E2D\u0E49\u0E32\u0E07\u0E2D\u0E34\u0E07",
-  "\u0E14\u0E39\u0E40\u0E1E\u0E34\u0E48\u0E21",
-  "\u0E41\u0E2B\u0E25\u0E48\u0E07\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E2D\u0E37\u0E48\u0E19",
-  "\u05D4\u05E2\u05E8\u05D5\u05EA \u05E9\u05D5\u05DC\u05D9\u05D9\u05DD",
-  "\u05E8\u05D0\u05D5 \u05D2\u05DD",
-  "\u05E7\u05D9\u05E9\u05D5\u05E8\u05D9\u05DD \u05D7\u05D9\u05E6\u05D5\u05E0\u05D9\u05D9\u05DD"
-]);
-function parseWikiSections(rawText) {
-  const sections = [];
-  const regex = /\n={2,3}\s*([^=\n]{2,80}?)\s*={2,3}\n/g;
-  const parts = [];
-  let match;
-  while ((match = regex.exec(rawText)) !== null) {
-    parts.push({
-      heading: match[1].trim(),
-      start: match.index + match[0].length,
-      end: rawText.length
-    });
-  }
-  for (let i = 0; i < parts.length; i += 1) {
-    if (i + 1 < parts.length) {
-      parts[i].end = rawText.lastIndexOf("\n=", parts[i + 1].start);
-      if (parts[i].end < parts[i].start) parts[i].end = parts[i + 1].start;
-    }
-    const heading = parts[i].heading;
-    if (SKIP_HEADINGS.has(heading.toLowerCase())) continue;
-    const body = rawText.slice(parts[i].start, parts[i].end).replace(/={2,4}[^=\n]+={2,4}/g, "").replace(/\n{3,}/g, "\n\n").trim();
-    if (body.length < 70) continue;
-    sections.push({ heading, content: body.slice(0, 1800) });
-    if (sections.length >= 8) break;
-  }
-  return sections;
-}
-function parseNumericClaim(claim) {
-  if (!Array.isArray(claim) || claim.length === 0) return null;
-  const first = claim[0];
-  const amount = first?.mainsnak?.datavalue?.value?.amount;
-  if (!amount) return null;
-  const num = Number(amount);
-  return Number.isFinite(num) ? Math.round(num * 10) / 10 : null;
-}
-function parseInceptionClaim(claim) {
-  if (!Array.isArray(claim) || claim.length === 0) return null;
-  const first = claim[0];
-  const t = first?.mainsnak?.datavalue?.value?.time;
-  if (typeof t !== "string") return null;
-  const m = t.match(/^([+-])(\d{1,5})-/);
-  if (!m) return null;
-  const year = Number(m[2]);
-  if (!Number.isFinite(year) || year === 0) return null;
-  return m[1] === "-" ? `M\xD6 ${year} / ${year} BCE` : String(year);
-}
-function parseWebsiteClaim(claim) {
-  if (!Array.isArray(claim) || claim.length === 0) return null;
-  const first = claim[0];
-  const url = first?.mainsnak?.datavalue?.value;
-  if (typeof url === "string" && /^https?:\/\//i.test(url)) return url;
-  return null;
-}
-async function fetchWikidataFacts(qid) {
-  if (!/^Q\d+$/.test(qid)) return null;
-  const key = `wd:${qid}`;
-  const cached = getCached(key);
-  if (cached) return cached;
-  const data = await safeJson(`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`, 3800);
-  const claims = data?.entities?.[qid]?.claims;
-  if (!claims) return null;
-  const areaRaw = parseNumericClaim(claims.P2046);
-  const out = {
-    qid,
-    population: parseNumericClaim(claims.P1082),
-    elevationM: parseNumericClaim(claims.P2044),
-    areaKm2: areaRaw !== null && areaRaw > 0 ? areaRaw : null,
-    inceptionYear: parseInceptionClaim(claims.P571),
-    website: parseWebsiteClaim(claims.P856)
-  };
-  setCached(key, out, GEOM_TTL_MS);
-  return out;
-}
-async function fetchWikiLongArticle(title, wikiLang) {
-  const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageprops&explaintext=true&exsectionformat=wiki&ppprop=wikibase_item&titles=${encodeURIComponent(title)}&format=json&origin=*`;
-  const data = await safeJson(url, 5500);
-  const pages = data?.query?.pages;
-  if (!pages) return { extendedHistory: null, sections: [], facts: null };
-  const first = Object.values(pages)[0];
-  const raw = first?.extract?.trim() ?? "";
-  const qid = first?.pageprops?.wikibase_item ?? null;
-  const sections = raw ? parseWikiSections(raw) : [];
-  const extendedHistory = sections.length > 0 ? null : raw ? raw.slice(0, 7500) : null;
-  const facts = qid ? await fetchWikidataFacts(qid) : null;
-  return { extendedHistory, sections, facts };
-}
-async function fetchWikiGeosearch(lat, lng, lang) {
-  const wikiLang = lang || "en";
-  const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(5)}|${lng.toFixed(5)}&gsradius=10000&gslimit=12&format=json&origin=*`;
-  const geoRes = await safeJson(url, 4e3);
-  let items = geoRes?.query?.geosearch ?? [];
-  let usedLang = wikiLang;
-  if (items.length < 4 && wikiLang !== "en") {
-    const enRes = await safeJson(
-      `https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(5)}|${lng.toFixed(5)}&gsradius=10000&gslimit=12&format=json&origin=*`,
-      4e3
-    );
-    if ((enRes?.query?.geosearch?.length ?? 0) > items.length) {
-      items = enRes?.query?.geosearch ?? [];
-      usedLang = "en";
-    }
-  }
-  const top = items.slice(0, 9);
-  const summaries = await Promise.all(
-    top.map(async (item) => {
-      const sUrl = `https://${usedLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(item.title.replace(/\s+/g, "_"))}`;
-      return safeJson(sUrl, 2200);
-    })
-  );
-  return top.map((item, idx) => {
-    const sum = summaries[idx];
-    return {
-      pageId: item.pageid,
-      title: sum?.title ?? item.title,
-      distanceM: Math.round(item.dist),
-      lat: item.lat,
-      lng: item.lon,
-      url: sum?.content_urls?.desktop?.page ?? `https://${usedLang}.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, "_"))}`,
-      summary: sum?.extract ?? null,
-      thumbnailUrl: sum?.originalimage?.source ?? sum?.thumbnail?.source ?? null
-    };
-  });
-}
-async function fetchMythologyEntries(placeName, country, lang) {
-  const wikiLang = lang || "en";
-  const primaryQueries = lang === "tr" ? [`${placeName} efsane mitoloji`, `${placeName} antik tarih`] : lang === "ar" ? [`${placeName} \u0623\u0633\u0637\u0648\u0631\u0629 \u062A\u0631\u0627\u062B \u062A\u0627\u0631\u064A\u062E`] : lang === "fr" ? [`${placeName} l\xE9gende mythologie histoire`] : lang === "es" ? [`${placeName} leyenda mitolog\xEDa historia`] : lang === "de" ? [`${placeName} Legende Mythologie Geschichte`] : lang === "ru" ? [`${placeName} \u043B\u0435\u0433\u0435\u043D\u0434\u0430 \u043C\u0438\u0444\u043E\u043B\u043E\u0433\u0438\u044F \u0438\u0441\u0442\u043E\u0440\u0438\u044F`] : lang === "ja" ? [`${placeName} \u4F1D\u8AAC \u795E\u8A71 \u6B74\u53F2`] : lang === "zh" ? [`${placeName} \u4F20\u8BF4 \u795E\u8BDD \u5386\u53F2`] : [`${placeName} ${country ?? ""} mythology legend folklore`.trim(), `${placeName} ancient history legend`];
-  let hits = [];
-  let usedLang = wikiLang;
-  for (const term of primaryQueries) {
-    const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(term)}&srlimit=6&format=json&origin=*`;
-    const data = await safeJson(url, 3800);
-    if ((data?.query?.search?.length ?? 0) > hits.length) {
-      hits = data?.query?.search ?? [];
-      usedLang = wikiLang;
-    }
-    if (hits.length >= 3) break;
-  }
-  if (hits.length < 3 && wikiLang !== "en") {
-    const enData = await safeJson(
-      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(`${placeName} ${country ?? ""} legend mythology history`)}&srlimit=6&format=json&origin=*`,
-      3800
-    );
-    if ((enData?.query?.search?.length ?? 0) > hits.length) {
-      hits = enData?.query?.search ?? [];
-      usedLang = "en";
-    }
-  }
-  return hits.slice(0, 6).map((h) => ({
-    title: h.title,
-    excerpt: h.snippet.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").trim(),
-    sourceUrl: `https://${usedLang}.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/\s+/g, "_"))}`
-  }));
-}
-async function resolvePlaceByCoords(lat, lng, lang = "en") {
-  const key = `scan2:${lang}:${lat.toFixed(3)},${lng.toFixed(3)}`;
-  const cached = getCached(key);
-  if (cached) return cached;
-  const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&zoom=14&addressdetails=1&accept-language=${lang}`;
-  const [nom, weather, nearby] = await Promise.all([
-    safeJson(nomUrl, 4500),
-    fetchLiveWeather(lat, lng),
-    fetchWikiGeosearch(lat, lng, lang)
-  ]);
-  const addr = nom?.address ?? {};
-  const suburb = addr.suburb ?? addr.neighbourhood ?? addr.quarter ?? null;
-  const district = addr.city_district ?? addr.district ?? addr.county ?? addr.town ?? addr.village ?? null;
-  const city = addr.city ?? addr.municipality ?? addr.town ?? addr.state ?? addr.province ?? null;
-  const state = addr.state ?? addr.province ?? addr.region ?? null;
-  const country = addr.country ?? null;
-  const placeName = nom?.name || suburb || district || city || `${lat.toFixed(3)}, ${lng.toFixed(3)}`;
-  const searchTopic = district && city && district !== city ? district : city || placeName;
-  const [wikiMain, mythology] = await Promise.all([
-    fetchWikiSummary(searchTopic, lang, country),
-    fetchMythologyEntries(searchTopic, country, lang)
-  ]);
-  const usedLang = wikiMain?.langUsed ?? (lang || "en");
-  const article = wikiMain?.title ? await fetchWikiLongArticle(wikiMain.title, usedLang) : { extendedHistory: null, sections: [], facts: null };
-  const out = {
-    query: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-    displayName: nom?.display_name ?? [suburb, district, city, country].filter(Boolean).join(", ") ?? placeName,
-    placeName,
-    district,
-    city,
-    state,
-    country,
-    suburb,
-    latitude: lat,
-    longitude: lng,
-    language: lang,
-    summary: wikiMain?.extract ?? nearby[0]?.summary ?? null,
-    extendedHistory: article.extendedHistory,
-    sections: article.sections,
-    facts: article.facts,
-    thumbnailUrl: wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? nearby[0]?.thumbnailUrl ?? null,
-    wikipediaUrl: wikiMain?.content_urls?.desktop?.page ?? nearby[0]?.url ?? null,
-    weather,
-    nearbySites: nearby,
-    mythology,
-    sources: [
-      { name: "OpenStreetMap Nominatim", url: `https://www.openstreetmap.org/#map=14/${lat.toFixed(4)}/${lng.toFixed(4)}` },
-      ...wikiMain?.content_urls?.desktop?.page ? [{ name: "Wikipedia Archive", url: wikiMain.content_urls.desktop.page }] : [],
-      ...article.facts?.qid ? [{ name: `Wikidata (${article.facts.qid})`, url: `https://www.wikidata.org/wiki/${article.facts.qid}` }] : [],
-      { name: "Open-Meteo Live Telemetry", url: "https://open-meteo.com/" }
-    ],
-    generatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  setCached(key, out);
-  return out;
-}
-async function resolvePlaceByQuery(rawQuery, lang = "en") {
-  const q = rawQuery.trim().slice(0, 140);
-  if (q.length < 2) return null;
-  const key = `resolve2:${lang}:${q.toLowerCase()}`;
-  const cached = getCached(key);
-  if (cached) return cached;
-  const nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=1&addressdetails=1&accept-language=${lang}`;
-  const hits = await safeJson(nomUrl, 4500);
-  if (hits && hits.length > 0) {
-    const h = hits[0];
-    const lat = Number(h.lat);
-    const lng = Number(h.lon);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) {
-      const addr = h.address ?? {};
-      const [weather, nearby, wikiMain, mythology] = await Promise.all([
-        fetchLiveWeather(lat, lng),
-        fetchWikiGeosearch(lat, lng, lang),
-        fetchWikiSummary(h.name || q, lang, addr.country ?? null),
-        fetchMythologyEntries(h.name || q, addr.country ?? null, lang)
-      ]);
-      const usedLang = wikiMain?.langUsed ?? (lang || "en");
-      const article = wikiMain?.title ? await fetchWikiLongArticle(wikiMain.title, usedLang) : { extendedHistory: null, sections: [], facts: null };
-      const out = {
-        query: q,
-        displayName: h.display_name,
-        placeName: h.name || q,
-        district: addr.city_district ?? addr.district ?? addr.county ?? addr.town ?? addr.village ?? null,
-        city: addr.city ?? addr.municipality ?? addr.state ?? null,
-        state: addr.state ?? addr.province ?? addr.region ?? null,
-        country: addr.country ?? null,
-        suburb: addr.suburb ?? addr.neighbourhood ?? null,
-        latitude: lat,
-        longitude: lng,
-        language: lang,
-        summary: wikiMain?.extract ?? nearby[0]?.summary ?? null,
-        extendedHistory: article.extendedHistory,
-        sections: article.sections,
-        facts: article.facts,
-        thumbnailUrl: wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? nearby[0]?.thumbnailUrl ?? null,
-        wikipediaUrl: wikiMain?.content_urls?.desktop?.page ?? nearby[0]?.url ?? null,
-        weather,
-        nearbySites: nearby,
-        mythology,
-        sources: [
-          { name: "OpenStreetMap Nominatim", url: `https://www.openstreetmap.org/#map=13/${lat.toFixed(4)}/${lng.toFixed(4)}` },
-          ...wikiMain?.content_urls?.desktop?.page ? [{ name: "Wikipedia Archive", url: wikiMain.content_urls.desktop.page }] : [],
-          ...article.facts?.qid ? [{ name: `Wikidata (${article.facts.qid})`, url: `https://www.wikidata.org/wiki/${article.facts.qid}` }] : [],
-          { name: "Open-Meteo Live Telemetry", url: "https://open-meteo.com/" }
-        ],
-        generatedAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      setCached(key, out);
-      return out;
-    }
-  }
-  return null;
-}
-async function fetchDistrictGeometry(lat, lng) {
-  const key = `geom:${lat.toFixed(3)},${lng.toFixed(3)}`;
-  const cached = getCached(key);
-  if (cached) return cached;
-  const radiusM = 300;
-  const dLat = radiusM / 111320;
-  const dLng = radiusM / (111320 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
-  const south = (lat - dLat).toFixed(5);
-  const west = (lng - dLng).toFixed(5);
-  const north = (lat + dLat).toFixed(5);
-  const east = (lng + dLng).toFixed(5);
-  const query = `[out:json][timeout:6];(way["building"](${south},${west},${north},${east});way["leisure"="park"](${south},${west},${north},${east});way["natural"="water"](${south},${west},${north},${east}););out geom 200;`;
-  const endpoints = [
-    "https://overpass.openstreetmap.fr/api/interpreter",
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter"
-  ];
-  let data = null;
-  try {
-    data = await Promise.any(
-      endpoints.map(async (ep) => {
-        const res = await safeJson(ep, 4200, {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: `data=${encodeURIComponent(query)}`
-        });
-        if (!res?.elements || res.elements.length === 0) {
-          throw new Error("empty");
-        }
-        return res;
-      })
-    );
-  } catch {
-    data = null;
-  }
-  const cosLat = Math.cos(lat * Math.PI / 180);
-  const project = (gLat, gLng) => [
-    Math.round((gLng - lng) * 111320 * cosLat * 10) / 10,
-    Math.round(-(gLat - lat) * 111320 * 10) / 10
-  ];
-  const buildings = [];
-  const parks = [];
-  const water = [];
-  for (const el of data?.elements ?? []) {
-    if (!el.geometry || el.geometry.length < 3) continue;
-    const pts = el.geometry.slice(0, 48).map((p) => project(p.lat, p.lon));
-    const tags = el.tags ?? {};
-    if (tags.natural === "water") {
-      water.push({ pts, height: 0.4, kind: "water", name: tags.name });
-      continue;
-    }
-    if (tags.leisure === "park") {
-      parks.push({ pts, height: 0.6, kind: "park", name: tags.name });
-      continue;
-    }
-    if (tags.building) {
-      const hStr = tags.height ? parseFloat(tags.height) : NaN;
-      const lvlStr = tags["building:levels"] ? parseFloat(tags["building:levels"]) : NaN;
-      const bType = tags.building.toLowerCase();
-      const isLandmark = bType === "cathedral" || bType === "mosque" || bType === "church" || bType === "temple" || bType === "museum" || bType === "stadium" || bType === "historic" || bType === "civic" || bType === "castle" || bType === "tower" || Boolean(tags.historic);
-      let height = 10;
-      if (Number.isFinite(hStr) && hStr > 2 && hStr < 350) {
-        height = hStr;
-      } else if (Number.isFinite(lvlStr) && lvlStr >= 1 && lvlStr < 100) {
-        height = lvlStr * 3.5;
-      } else if (isLandmark) {
-        height = 24;
-      } else if (bType === "house" || bType === "detached" || bType === "residential") {
-        height = 8.5;
-      } else if (bType === "apartments" || bType === "commercial" || bType === "office") {
-        height = 17;
-      } else {
-        height = 9 + (pts.length * 3 + Math.abs(pts[0][0])) % 12;
-      }
-      buildings.push({
-        pts,
-        height: Math.round(height * 10) / 10,
-        kind: isLandmark ? "landmark" : "building",
-        name: tags.name
-      });
-    }
-  }
-  const out = {
-    source: buildings.length >= 6 ? "osm" : "empty",
-    radiusM,
-    buildingCount: buildings.length,
-    buildings: buildings.slice(0, 210),
-    parks: parks.slice(0, 24),
-    water: water.slice(0, 16)
-  };
-  setCached(key, out, out.source === "osm" ? GEOM_TTL_MS : 5 * 60 * 1e3);
-  return out;
-}
-async function enrichMonument(title, lat, lng, lang = "en") {
-  const key = `enrich:${lang}:${title.toLowerCase()}:${lat.toFixed(2)},${lng.toFixed(2)}`;
-  const cached = getCached(key);
-  if (cached) return cached;
-  const [weather, wikiSum, mythology, nearbySites] = await Promise.all([
-    fetchLiveWeather(lat, lng),
-    fetchWikiSummary(title, lang),
-    fetchMythologyEntries(title, null, lang),
-    fetchWikiGeosearch(lat, lng, lang)
-  ]);
-  const usedLang = wikiSum?.langUsed ?? (lang || "en");
-  const article = wikiSum?.title ? await fetchWikiLongArticle(wikiSum.title, usedLang) : { extendedHistory: null, sections: [], facts: null };
-  const out = {
-    weather,
-    extendedHistory: article.extendedHistory ?? (article.sections.length > 0 ? article.sections.map((s) => `${s.heading}
-${s.content}`).join("\n\n") : null),
-    thumbnailUrl: wikiSum?.originalimage?.source ?? wikiSum?.thumbnail?.source ?? null,
-    mythology,
-    nearbySites: nearbySites.slice(0, 4)
-  };
-  setCached(key, out);
-  return out;
-}
-async function searchGlobalPlaces(rawQuery, lang = "tr") {
-  const q = rawQuery.trim().slice(0, 120);
-  if (q.length < 2) return [];
-  const key = `search:${lang}:${q.toLowerCase()}`;
-  const cached = getCached(key);
-  if (cached) return cached;
-  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=8&addressdetails=1&accept-language=${lang}`;
-  const hits = await safeJson(url, 4200);
-  if (!hits) return [];
-  const out = hits.map((h) => {
-    const addr = h.address ?? {};
-    return {
-      name: h.name || h.display_name.split(",")[0],
-      displayName: h.display_name,
-      district: addr.city_district ?? addr.district ?? addr.county ?? addr.town ?? addr.village ?? null,
-      city: addr.city ?? addr.municipality ?? addr.state ?? addr.province ?? null,
-      country: addr.country ?? null,
-      latitude: Number(h.lat),
-      longitude: Number(h.lon),
-      type: h.type || "place"
-    };
-  }).filter((h) => Number.isFinite(h.latitude) && Number.isFinite(h.longitude));
-  setCached(key, out);
-  return out;
-}
+var CHRONOS_FIGURES = RAW_FIGURES.map(
+  ([name, role, civilization, region, birthYear, deathYear, summary, wikiTitle], idx) => ({
+    id: `fig-${idx + 1}-${slugify2(name)}`,
+    name,
+    role,
+    civilization,
+    region,
+    birthYear,
+    deathYear,
+    summary,
+    wikiTitle: wikiTitle ?? name
+  })
+);
 
 // server/services/globalDirectory.ts
 import { Country, State, City } from "country-state-city";
@@ -9873,701 +9622,6 @@ function getNearbyGlobalCities(lat, lng, countryCode, excludeId, limit = 12) {
   return out;
 }
 
-// server/services/chronosService.ts
-import fs from "node:fs";
-import path from "node:path";
-
-// server/data/chronosEpochs.ts
-var CHRONOS_EPOCHS = [
-  {
-    id: "prehistory-bronze",
-    labelTr: "Tarih \xD6ncesi ve Erken Tun\xE7",
-    labelEn: "Prehistory & Early Bronze",
-    startYear: -15e3,
-    endYear: -1200,
-    color: "#F59E0B",
-    summaryTr: "G\xF6beklitepe\u2019den tar\u0131m devrimine, yaz\u0131 icad\u0131, S\xFCmer, Eski M\u0131s\u0131r, \u0130ndus Vadisi ve Hitit uygarl\u0131klar\u0131n\u0131n y\xFCkseli\u015Fi.",
-    summaryEn: "From G\xF6bekli Tepe and the Neolithic transition through writing, Sumer, Old Kingdom Egypt, the Indus Valley, and the Hittites."
-  },
-  {
-    id: "classical",
-    labelTr: "Klasik Antik \xC7a\u011F",
-    labelEn: "Classical Antiquity",
-    startYear: -1200,
-    endYear: 500,
-    color: "#38BDF8",
-    summaryTr: "Pers, Yunan polisleri, B\xFCy\xFCk \u0130skender, Roma, Han \xC7in\u2019i, Maurya ve Maya \u015Fehir devletlerinin felsefe ve mimari \xE7a\u011F\u0131.",
-    summaryEn: "The era of Achaemenid Persia, Greek city-states, Rome, Han China, Maurya India, and Classic Maya astronomy and philosophy."
-  },
-  {
-    id: "medieval",
-    labelTr: "Orta \xC7a\u011F ve Alt\u0131n \xC7a\u011Flar",
-    labelEn: "Medieval & Golden Ages",
-    startYear: 500,
-    endYear: 1450,
-    color: "#A78BFA",
-    summaryTr: "Bizans, Abbasi Bilgelik Evi, Sel\xE7uklu, Tang ve Song \xC7in\u2019i, Angkor, Mali ve \u0130nkalar\u0131n bilim, ticaret ve m\xFChendislik \xE7a\u011F\u0131.",
-    summaryEn: "Byzantium, the Abbasid House of Wisdom, Seljuks, Tang/Song China, Angkor, Mali, and Andean highway networks."
-  },
-  {
-    id: "renaissance",
-    labelTr: "R\xF6nesans ve Erken Modern",
-    labelEn: "Renaissance & Early Modern",
-    startYear: 1450,
-    endYear: 1789,
-    color: "#34D399",
-    summaryTr: "Osmanl\u0131, Safevi, Bab\xFCr, \u0130talyan R\xF6nesans\u0131, matbaa, okyanus ke\u015Fifleri ve bilimsel devrimin ba\u015Flang\u0131c\u0131.",
-    summaryEn: "Ottoman, Safavid, and Mughal empires, the Italian Renaissance, printing, oceanic navigation, and the Scientific Revolution."
-  },
-  {
-    id: "industrial",
-    labelTr: "Sanayi ve Modern \xC7a\u011F",
-    labelEn: "Industrial & Modern Era",
-    startYear: 1789,
-    endYear: 1945,
-    color: "#60A5FA",
-    summaryTr: "Buhar g\xFCc\xFC, elektrik, anayasal cumhuriyetler, T\xFCrkiye Cumhuriyeti\u2019nin kurulu\u015Fu ve modern fizik devrimi.",
-    summaryEn: "Steam power, electricity, constitutional republics, the founding of the Turkish Republic, and modern physics."
-  },
-  {
-    id: "contemporary",
-    labelTr: "\xC7a\u011Fda\u015F ve Uzay \xC7a\u011F\u0131",
-    labelEn: "Contemporary & Space Age",
-    startYear: 1945,
-    endYear: 2026,
-    color: "#2DD4BF",
-    summaryTr: "Bilgisayar bilimi, uydu g\xF6zlemi, uzay yolculu\u011Fu, genomik ve k\xFCresel k\xFClt\xFCrel miras\u0131n dijital korunmas\u0131.",
-    summaryEn: "Computing, satellite earth observation, spaceflight, genomics, and digital preservation of world heritage."
-  }
-];
-
-// server/data/chronosCivilizations.ts
-var RAW_CIVS = [
-  // Türkiye & Anatolia (34)
-  ["G\xF6beklitepe Culture", "T\xFCrkiye & Anatolia", -9500, -8e3, "\u015Eanl\u0131urfa", "Neolithic monumental sanctuary builders in Upper Mesopotamia predating pottery and agriculture.", "G\xF6bekli Tepe"],
-  ["\xC7atalh\xF6y\xFCk Settlement", "T\xFCrkiye & Anatolia", -7500, -5700, "Konya", "Dense Neolithic proto-city renowned for roof-entry mudbrick houses and wall murals.", "\xC7atalh\xF6y\xFCk"],
-  ["Hattians", "T\xFCrkiye & Anatolia", -2500, -2e3, "Hattusa", "Indigenous Bronze Age culture of central Anatolia whose rituals shaped later Hittite religion."],
-  ["Troy (Wilusa)", "T\xFCrkiye & Anatolia", -3e3, -1180, "Hisarl\u0131k", "Strategic citadel overlooking the Dardanelles immortalized in Homer\u2019s Iliad.", "Troy"],
-  ["Hittite Empire", "T\xFCrkiye & Anatolia", -1650, -1180, "Hattusa", "Bronze Age superpower famous for ironworking, diplomacy, and the Treaty of Kadesh."],
-  ["Assyrian Karum (K\xFCltepe)", "T\xFCrkiye & Anatolia", -1975, -1720, "Kanesh", "Anatolian trade colony network documenting the earliest written records in T\xFCrkiye.", "K\xFCltepe"],
-  ["Urartu Kingdom", "T\xFCrkiye & Anatolia", -860, -590, "Tushpa (Van)", "Iron Age highland empire celebrated for rock-cut fortresses, canals, and metallurgy.", "Urartu"],
-  ["Phrygia", "T\xFCrkiye & Anatolia", -1200, -676, "Gordion", "Iron Age kingdom famed for King Midas, tumulus tombs, and rock-cut monuments."],
-  ["Lydia", "T\xFCrkiye & Anatolia", -1200, -546, "Sardis", "Western Anatolian kingdom credited with minting the world\u2019s earliest standardized electrum coinage."],
-  ["Lycia", "T\xFCrkiye & Anatolia", -1250, -546, "Xanthos", "Maritime league renowned for cliffside rock-cut tombs and early federal governance."],
-  ["Caria", "T\xFCrkiye & Anatolia", -1100, -545, "Halicarnassus", "Southwestern Anatolian kingdom home to the Mausoleum, one of the Seven Wonders."],
-  ["Ionian League", "T\xFCrkiye & Anatolia", -1050, -546, "Miletus", "Aegean Greek city-states sparking natural philosophy, geometry, and urban grid planning."],
-  ["Kingdom of Pontus", "T\xFCrkiye & Anatolia", -281, -62, "Amaseia", "Black Sea Hellenistic kingdom whose cliff tombs overlook modern Amasya."],
-  ["Kingdom of Pergamon", "T\xFCrkiye & Anatolia", -282, -133, "Pergamon", "Hellenistic cultural powerhouse famed for its Great Altar, library, and parchment."],
-  ["Commagene Kingdom", "T\xFCrkiye & Anatolia", -163, 72, "Samosata", "Mountain kingdom uniting Greek and Persian heritage atop Mount Nemrut."],
-  ["Galatia", "T\xFCrkiye & Anatolia", -278, -25, "Ankara", "Celtic confederation settled in central Anatolia around modern Ankara."],
-  ["Byzantine Empire", "T\xFCrkiye & Anatolia", 330, 1453, "Constantinople", "Eastern Roman Empire preserving classical law, art, and monumental dome architecture.", "Byzantine Empire"],
-  ["Danishmendids", "T\xFCrkiye & Anatolia", 1071, 1178, "Sivas", "Early Turkmen principality establishing madrasas and stone architecture across central Anatolia."],
-  ["Sultanate of Rum", "T\xFCrkiye & Anatolia", 1077, 1308, "Konya", "Anatolian Seljuk state famed for monumental caravanserais, glazed tilework, and Sufism."],
-  ["Artuqids", "T\xFCrkiye & Anatolia", 1102, 1409, "Mardin", "Southeastern dynasty celebrated for stone bridges, automata engineering, and hilltop castles."],
-  ["Beylik of Karaman", "T\xFCrkiye & Anatolia", 1250, 1487, "Karaman", "Central Anatolian principality championing Turkish as an official administrative language."],
-  ["Beylik of Aydin", "T\xFCrkiye & Anatolia", 1308, 1425, "Birgi", "Aegean maritime beylik linking western Anatolia with Mediterranean trade routes."],
-  ["Beylik of Mentese", "T\xFCrkiye & Anatolia", 1261, 1424, "Milas", "Southwestern Anatolian maritime state leaving fine marble mosques in Milas and Pe\xE7in."],
-  ["Empire of Trebizond", "T\xFCrkiye & Anatolia", 1204, 1461, "Trabzon", "Black Sea successor state to Byzantium known for frescoed monasteries like Sumela."],
-  ["Ottoman Empire", "T\xFCrkiye & Anatolia", 1299, 1922, "Istanbul", "Intercontinental empire bridging Europe, Asia, and North Africa for over six centuries."],
-  ["Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1923, 2026, "Ankara", "Modern constitutional republic founded in 1923 following the War of Independence.", "Turkey"],
-  ["Kingdom of Cilicia", "T\xFCrkiye & Anatolia", 1080, 1375, "Sis", "Mediterranean medieval kingdom controlling Taurus mountain passes and coastal forts.", "Armenian Kingdom of Cilicia"],
-  ["Bithynia", "T\xFCrkiye & Anatolia", -297, -74, "Nicomedia", "Northwestern Anatolian kingdom straddling the Marmara and Black Sea coasts."],
-  ["Cappadocia Kingdom", "T\xFCrkiye & Anatolia", -331, 17, "Mazaka", "Volcanic plateau state noted for subterranean refuge cities and rock-cut chapels.", "Cappadocia"],
-  ["Paphlagonia", "T\xFCrkiye & Anatolia", -800, -100, "Gangra", "Ancient Black Sea highland region famous for timber, iron, and rock tombs."],
-  ["Pamphylia", "T\xFCrkiye & Anatolia", -1200, -133, "Perge", "Mediterranean coastal plain producing Aspendos, Side, and monumental Roman theaters."],
-  ["Pisidia", "T\xFCrkiye & Anatolia", -800, -25, "Sagalassos", "Taurus mountain federation preserving high-altitude classical fountains and agoras."],
-  ["Sultans of Akkoyunlu", "T\xFCrkiye & Anatolia", 1378, 1503, "Diyarbak\u0131r", "Eastern Anatolian Turkmen federation patronizing scholarship and stone architecture.", "Aq Qoyunlu"],
-  ["Saltukids", "T\xFCrkiye & Anatolia", 1071, 1202, "Erzurum", "Early Anatolian Turkmen beylik erecting landmark octagonal tombs in Erzurum."],
-  // MENA (38)
-  ["Sumer", "MENA", -4500, -1900, "Uruk", "World\u2019s earliest urban civilization inventing cuneiform writing, wheels, and city-states."],
-  ["Akkadian Empire", "MENA", -2334, -2154, "Akkad", "First multi-ethnic territorial empire uniting the cities of Mesopotamia under Sargon."],
-  ["Third Dynasty of Ur", "MENA", -2112, -2004, "Ur", "Neo-Sumerian renaissance constructing the Great Ziggurat and early written law codes."],
-  ["Old Babylonian Empire", "MENA", -1894, -1595, "Babylon", "Mesopotamian state codified under Hammurabi\u2019s enduring legal stela."],
-  ["Neo-Babylonian Empire", "MENA", -626, -539, "Babylon", "Builder of the Ishtar Gate and renowned center of Babylonian astronomy."],
-  ["Assyrian Empire", "MENA", -2025, -609, "Nineveh", "Military and administrative giant compiling the vast Library of Ashurbanipal."],
-  ["Old Kingdom of Egypt", "MENA", -2686, -2181, "Memphis", "Age of the monumental pyramids of Giza and centralized pharaonic engineering."],
-  ["Middle Kingdom of Egypt", "MENA", -2055, -1650, "Thebes", "Golden era of Egyptian literature, sculpture, and Nubian frontier fortresses."],
-  ["New Kingdom of Egypt", "MENA", -1550, -1069, "Thebes", "Imperial apex of Karnak, Luxor, Valley of the Kings, Hatshepsut, and Ramesses II."],
-  ["Ptolemaic Kingdom", "MENA", -305, -30, "Alexandria", "Hellenistic Egyptian dynasty sponsoring the Great Library and Pharos Lighthouse."],
-  ["Elam", "MENA", -3200, -539, "Susa", "Ancient Iranian civilization shaping Mesopotamian politics and monumental ziggurats."],
-  ["Median Empire", "MENA", -678, -549, "Ecbatana", "Iranian confederation establishing the political precursor to the Achaemenid Empire."],
-  ["Achaemenid Empire", "MENA", -550, -330, "Persepolis", "First Persian world empire famed for the Royal Road, satrapies, and Cyrus Cylinder."],
-  ["Parthian Empire", "MENA", -247, 224, "Ctesiphon", "Silk Road powerhouse balancing Rome and Han China across Iran and Mesopotamia."],
-  ["Sasanian Empire", "MENA", 224, 651, "Ctesiphon", "Late antique Persian golden age in urbanism, silk art, medicine, and philosophy."],
-  ["Phoenicia", "MENA", -1500, -332, "Tyre", "Levantine maritime traders spreading the phonetic alphabet across the Mediterranean."],
-  ["Nabataean Kingdom", "MENA", -168, 106, "Petra", "Desert caravan engineers carving rose-red sandstone cities and hidden water cisterns."],
-  ["Palmyrene Empire", "MENA", 260, 273, "Palmyra", "Oasis metropolis synthesizing Roman, Greek, and Aramaic monumental colonnades."],
-  ["Kingdom of Judah", "MENA", -930, -587, "Jerusalem", "Ancient Levantine kingdom centered on Jerusalem\u2019s highland citadel."],
-  ["Kingdom of Israel", "MENA", -930, -720, "Samaria", "Northern Iron Age Levantine kingdom prominent in regional diplomacy."],
-  ["Ebla", "MENA", -3e3, -1600, "Ebla", "Bronze Age Syrian kingdom preserving thousands of cuneiform archive tablets."],
-  ["Mari", "MENA", -2900, -1761, "Mari", "Euphrates trading city famous for its royal palace archives and aqueducts."],
-  ["Mitanni", "MENA", -1500, -1300, "Washukanni", "Hurrian-led Bronze Age empire famed for chariot warfare and diplomatic letters."],
-  ["Dilmun", "MENA", -3e3, -400, "Qal\u2019at al-Bahrain", "Persian Gulf maritime hub connecting Sumer with the Indus Valley."],
-  ["Kingdom of Saba", "MENA", -1e3, 275, "Marib", "South Arabian incense kingdom renowned for the ancient Marib Dam."],
-  ["Himyarite Kingdom", "MENA", -110, 525, "Zafar", "Late antique Yemeni kingdom uniting much of southern Arabia."],
-  ["Rashidun Caliphate", "MENA", 632, 661, "Medina", "First caliphate rapidly organizing administration across the Arabian Peninsula and Levant."],
-  ["Umayyad Caliphate", "MENA", 661, 750, "Damascus", "Transcontinental dynasty building the Dome of the Rock and Great Mosque of Damascus."],
-  ["Abbasid Caliphate", "MENA", 750, 1258, "Baghdad", "Islamic Golden Age sponsoring the House of Wisdom, algebra, optics, and medicine."],
-  ["Fatimid Caliphate", "MENA", 909, 1171, "Cairo", "North African and Egyptian dynasty founding Cairo and Al-Azhar University."],
-  ["Ayyubid Dynasty", "MENA", 1171, 1260, "Cairo", "Dynasty founded by Saladin uniting Egypt, Syria, and the Hejaz."],
-  ["Mamluk Sultanate", "MENA", 1250, 1517, "Cairo", "Patron of monumental medieval Cairo stone architecture and scholar networks."],
-  ["Safavid Empire", "MENA", 1501, 1736, "Isfahan", "Early modern Iranian dynasty celebrated for Isfahan\u2019s cobalt-tiled squares and arts."],
-  ["Qajar Dynasty", "MENA", 1789, 1925, "Tehran", "Iranian dynasty modernizing cities, telegraph networks, and royal palaces."],
-  ["Ilkhanate", "MENA", 1256, 1335, "Tabriz", "Mongol realm in Iran sponsoring Maragheh Observatory and Persian miniature painting."],
-  ["Buyid Dynasty", "MENA", 934, 1062, "Shiraz", "Iranian cultural renaissance patronizing Avicenna, Al-Biruni, and libraries."],
-  ["Almoravid Dynasty", "MENA", 1040, 1147, "Marrakech", "Berber empire linking sub-Saharan gold routes with Andalusia and founding Marrakech."],
-  ["Almohad Caliphate", "MENA", 1121, 1269, "Marrakech", "Maghreb-Andalusian caliphate erecting the Koutoubia and Seville\u2019s Giralda tower."],
-  // Europe (42)
-  ["Minoan Civilization", "Europe", -2700, -1450, "Knossos", "Bronze Age Cretan maritime culture building labyrinthine multi-story frescoed palaces."],
-  ["Mycenaean Greece", "Europe", -1600, -1100, "Mycenae", "Fortified Bronze Age Greek palaces preserving Linear B administrative script."],
-  ["Classical Athens", "Europe", -508, -322, "Athens", "Birthplace of democracy, dramatic tragedy, Socratic philosophy, and the Parthenon."],
-  ["Sparta", "Europe", -900, -192, "Sparta", "Disciplined Laconic polis shaping classical Greek military and civic tradition."],
-  ["Macedonian Empire", "Europe", -808, -168, "Pella", "Philip II and Alexander\u2019s empire spreading Hellenistic urbanism to India."],
-  ["Etruscan Civilization", "Europe", -900, -27, "Tarquinia", "Pre-Roman Italian culture shaping Roman arches, divination, and urban rituals."],
-  ["Roman Republic", "Europe", -509, -27, "Rome", "Civic senate system constructing roads, aqueducts, and codified Mediterranean law."],
-  ["Roman Empire", "Europe", -27, 476, "Rome", "Intercontinental empire pioneering concrete domes, monumental forums, and Pax Romana."],
-  ["Carthaginian Empire", "Europe", -814, -146, "Carthage", "Phoenician western Mediterranean maritime republic rivaling early Rome."],
-  ["Celtic La T\xE8ne Culture", "Europe", -450, -50, "Bibracte", "Iron Age European society renowned for intricate spiral metalwork and hillforts."],
-  ["Dacian Kingdom", "Europe", -82, 106, "Sarmizegetusa", "Carpathian mountain kingdom famed for gold artifacts and terraced stone sanctuaries."],
-  ["Kievan Rus\u2019", "Europe", 882, 1240, "Kyiv", "Medieval river federation linking Baltic trade with Constantinople."],
-  ["Carolingian Empire", "Europe", 800, 888, "Aachen", "Charlemagne\u2019s revival of literacy, manuscript illumination, and Western European law."],
-  ["Holy Roman Empire", "Europe", 962, 1806, "Frankfurt", "Central European confederation of free cities, universities, and duchies."],
-  ["Vikings (Norse Age)", "Europe", 793, 1066, "Hedeby", "North Atlantic navigators reaching Iceland, Greenland, Newfoundland, and Byzantium."],
-  ["Republic of Venice", "Europe", 697, 1797, "Venice", "Maritime lagoon republic bridging Eastern Mediterranean trade and Renaissance art."],
-  ["Republic of Florence", "Europe", 1115, 1532, "Florence", "Cradle of the Italian Renaissance, modern banking, and Brunelleschi\u2019s dome."],
-  ["Republic of Genoa", "Europe", 1005, 1797, "Genoa", "Mediterranean maritime republic building Galata Tower and Black Sea colonies."],
-  ["Papal States", "Europe", 756, 1870, "Rome", "Central Italian polity patronizing Michelangelo, Raphael, and Vatican libraries."],
-  ["Duchy of Milan", "Europe", 1395, 1797, "Milan", "Lombard hub sponsoring Gothic cathedrals and Leonardo da Vinci\u2019s workshop."],
-  ["Emirate & Caliphate of C\xF3rdoba", "Europe", 756, 1031, "C\xF3rdoba", "Al-Andalus intellectual capital celebrated for libraries, irrigation, and convivencia."],
-  ["Nasrid Emirate of Granada", "Europe", 1230, 1492, "Granada", "Final Iberian Islamic polity crafting the geometric stucco gardens of the Alhambra."],
-  ["Crown of Castile", "Europe", 1230, 1715, "Toledo", "Iberian kingdom bridging Toledo translation schools and transatlantic exploration."],
-  ["Portuguese Empire", "Europe", 1415, 1999, "Lisbon", "Pioneer of Atlantic caravel navigation charting routes to India and Brazil."],
-  ["Spanish Empire", "Europe", 1492, 1898, "Madrid", "Global early modern empire uniting European courts with the Americas and Philippines."],
-  ["Kingdom of France", "Europe", 987, 1792, "Paris", "Monarchy behind Gothic cathedrals, Enlightenment salons, and Versailles architecture."],
-  ["Kingdom of England", "Europe", 927, 1707, "London", "Origin of Magna Carta, common law, parliamentary governance, and Shakespearean drama."],
-  ["British Empire", "Europe", 1603, 1997, "London", "Global maritime and industrial network shaping modern engineering and telecommunications."],
-  ["Dutch Republic", "Europe", 1588, 1795, "Amsterdam", "Golden Age center of painting, optics, cartography, and maritime finance."],
-  ["Hanseatic League", "Europe", 1159, 1669, "L\xFCbeck", "Northern European commercial guild confederation linking Baltic and North Sea ports."],
-  ["Polish\u2013Lithuanian Commonwealth", "Europe", 1569, 1795, "Krak\xF3w", "Large multi-ethnic republic pioneering early European constitutional charters."],
-  ["Kingdom of Hungary", "Europe", 1e3, 1918, "Buda", "Central European realm guarding the Danube corridor and fostering Renaissance courts."],
-  ["Kingdom of Bohemia", "Europe", 1198, 1918, "Prague", "Heart of Central Europe home to Charles University and early astronomical clocks."],
-  ["Bulgarian Empire (First & Second)", "Europe", 681, 1396, "Veliko Tarnovo", "Balkan empire adopting and diffusing the Cyrillic script across Slavic Europe."],
-  ["Serbian Empire", "Europe", 1346, 1371, "Skopje", "Medieval Balkan polity noted for frescoed monasteries and Du\u0161an\u2019s legal code."],
-  ["Republic of Ragusa", "Europe", 1358, 1808, "Dubrovnik", "Adriatic maritime republic famed for diplomacy and fortified limestone walls."],
-  ["Austro-Hungarian Empire", "Europe", 1867, 1918, "Vienna", "Danubian dual monarchy famed for symphonic music, Secession art, and science."],
-  ["German Empire", "Europe", 1871, 1918, "Berlin", "Industrial and research powerhouse driving modern physics, chemistry, and engineering."],
-  ["Russian Empire", "Europe", 1721, 1917, "Saint Petersburg", "Trans-Eurasian empire patronizing classical ballet, literature, and periodic chemistry."],
-  ["Kingdom of Sweden", "Europe", 1523, 1905, "Stockholm", "Nordic power championing taxonomy, metallurgy, and Baltic maritime trade."],
-  ["French Republic", "Europe", 1792, 2026, "Paris", "Modern republic advancing civic rights, metric standards, and scientific institutes."],
-  ["European Union", "Europe", 1993, 2026, "Brussels", "Contemporary political and economic union of 27 European states.", "European Union"],
-  // Asia (44)
-  ["Indus Valley Civilization", "Asia", -3300, -1300, "Mohenjo-daro", "Bronze Age urban culture pioneering grid streets, standardized bricks, and drainage."],
-  ["Vedic Civilization", "Asia", -1500, -500, "Kuru", "Formative era of Sanskrit hymns, early astronomy, and philosophical Upanishads."],
-  ["Maurya Empire", "Asia", -322, -185, "Pataliputra", "Pan-Indian empire uniting the subcontinent and spreading Ashoka\u2019s stone edicts."],
-  ["Gupta Empire", "Asia", 319, 550, "Pataliputra", "India\u2019s classical golden age advancing decimal zero, trigonometry, and literature."],
-  ["Chola Dynasty", "Asia", 848, 1279, "Thanjavur", "South Indian maritime empire raising monumental granite Dravidian temples."],
-  ["Pallava Dynasty", "Asia", 275, 897, "Kanchipuram", "Pioneers of rock-cut coastal temple architecture at Mahabalipuram."],
-  ["Vijayanagara Empire", "Asia", 1336, 1646, "Hampi", "Southern Indian empire celebrated for Hampi\u2019s stone chariots and aqueducts."],
-  ["Delhi Sultanate", "Asia", 1206, 1526, "Delhi", "Northern Indian sultanates introducing Indo-Islamic arches, domes, and Qutb Minar."],
-  ["Mughal Empire", "Asia", 1526, 1857, "Agra", "Subcontinental empire crafting the Taj Mahal, Fatehpur Sikri, and miniature painting."],
-  ["Maratha Empire", "Asia", 1674, 1818, "Raigad", "Deccan confederation reshaping 18th-century South Asian politics and hill forts."],
-  ["Sikh Empire", "Asia", 1799, 1849, "Lahore", "Punjabi empire known for religious pluralism and Amritsar\u2019s gilded architecture."],
-  ["Kushan Empire", "Asia", 30, 375, "Peshawar", "Central-South Asian nexus fostering Gandhara Greco-Buddhist art along the Silk Road."],
-  ["Bactria (Greco-Bactrian)", "Asia", -256, -120, "Balkh", "Hellenistic kingdom linking Greek sculpture with Central Asian steppe trade."],
-  ["Sogdiana", "Asia", -600, 900, "Samarkand", "Merchant cities operating as the primary commercial backbone of the Silk Road."],
-  ["G\xF6kt\xFCrk Khaganate", "Asia", 552, 744, "\xD6t\xFCken", "First steppe empire bearing the Turk name, leaving the Orkhon stone inscriptions."],
-  ["Uyghur Khaganate", "Asia", 744, 840, "Ordu-Baliq", "Steppe polity developing trade diplomacy, irrigation, and literary scripts."],
-  ["Samanid Empire", "Asia", 819, 999, "Bukhara", "Central Asian Persianate dynasty reviving Bukhara and Samarkand scholarship."],
-  ["Karakhanid Khanate", "Asia", 840, 1212, "Balasagun", "Early Turkic dynasty sponsoring the Kutadgu Bilig and classic brick minarets."],
-  ["Ghaznavid Empire", "Asia", 977, 1186, "Ghazni", "Patron of Shahnameh epic poetry and astronomical studies across eastern Iran."],
-  ["Great Seljuk Empire", "Asia", 1037, 1194, "Isfahan", "Turkmen empire advancing Nizamiyya universities, Omar Khayyam, and brick domes."],
-  ["Khwarazmian Empire", "Asia", 1077, 1231, "Gurganj", "Silk Road oasis empire bridging Iran and Central Asia before Mongol expansion."],
-  ["Timurid Empire", "Asia", 1370, 1507, "Samarkand", "Central Asian renaissance building Registan\u2019s turquoise madrasas and Ulugh Beg\u2019s observatory."],
-  ["Mongol Empire", "Asia", 1206, 1368, "Karakorum", "Largest contiguous land empire unifying Eurasian postal and commercial routes."],
-  ["Golden Horde", "Asia", 1242, 1502, "Sarai", "Western Mongol khanate connecting Eurasian steppe diplomacy with Black Sea ports."],
-  ["Shang Dynasty", "Asia", -1600, -1046, "Yin", "Bronze Age Chinese dynasty producing oracle bone script and ritual bronze vessels."],
-  ["Zhou Dynasty", "Asia", -1046, -256, "Haojing", "Formative era of Confucius, Laozi, the Mandate of Heaven, and iron casting."],
-  ["Qin Dynasty", "Asia", -221, -206, "Xianyang", "First unified imperial China standardizing script, coinage, and the Terracotta Army."],
-  ["Han Dynasty", "Asia", -202, 220, "Chang\u2019an", "Golden age opening the Silk Road and inventing papermaking and seismoscopes."],
-  ["Tang Dynasty", "Asia", 618, 907, "Chang\u2019an", "Cosmopolitan golden era of poetry, woodblock printing, and international trade."],
-  ["Song Dynasty", "Asia", 960, 1279, "Kaifeng", "Pioneers of movable type, magnetic compasses, gunpowder, and paper currency."],
-  ["Yuan Dynasty", "Asia", 1271, 1368, "Dadu", "Kublai Khan\u2019s Eurasian dynasty linking Beijing directly to Europe and Persia."],
-  ["Ming Dynasty", "Asia", 1368, 1644, "Beijing", "Builders of the Forbidden City, Great Wall masonry, and Zheng He\u2019s treasure fleets."],
-  ["Qing Dynasty", "Asia", 1644, 1912, "Beijing", "Final Chinese imperial dynasty shaping modern East Asian geographic borders."],
-  ["Goguryeo", "Asia", -37, 668, "Pyongyang", "Powerful Korean northern kingdom famed for mountain fortresses and tomb murals."],
-  ["Silla Kingdom", "Asia", -57, 935, "Gyeongju", "Korean kingdom producing golden crowns and East Asia\u2019s oldest surviving observatory."],
-  ["Joseon Dynasty", "Asia", 1392, 1897, "Hanyang (Seoul)", "Korean dynasty creating the Hangul phonetic alphabet and rain-gauge networks."],
-  ["Nara & Heian Japan", "Asia", 710, 1185, "Kyoto", "Classical Japanese eras giving birth to The Tale of Genji and timber temple craft."],
-  ["Tokugawa Shogunate", "Asia", 1603, 1868, "Edo (Tokyo)", "Centuries of urban growth, woodblock ukiyo-e art, and literacy across Japan."],
-  ["Khmer Empire", "Asia", 802, 1431, "Angkor", "Southeast Asian hydraulic empire erecting Angkor Wat\u2019s vast sandstone complex."],
-  ["Srivijaya", "Asia", 650, 1377, "Palembang", "Sumatran maritime empire commanding spice and Buddhist learning across Malacca."],
-  ["Majapahit Empire", "Asia", 1293, 1527, "Trowulan", "Javanese archipelagic empire influencing Indonesian art, literature, and governance."],
-  ["Bagan Kingdom", "Asia", 849, 1297, "Bagan", "Irrawaddy valley kingdom raising over two thousand brick stupas and temples."],
-  ["Ayutthaya Kingdom", "Asia", 1351, 1767, "Ayutthaya", "Siamese island capital trading globally across Asia, Persia, and Europe."],
-  ["Tibetan Empire", "Asia", 618, 842, "Lhasa", "High-plateau empire bridging Himalayan passes between Tang China and India."],
-  // Africa (26)
-  ["Kingdom of Kush", "Africa", -1070, 350, "Mero\xEB", "Nubian empire building steep sandstone pyramids and mastering iron smelting."],
-  ["Kerma Culture", "Africa", -2500, -1500, "Kerma", "Early Nubian kingdom centered on monumental mudbrick deffufa temples."],
-  ["Kingdom of Aksum", "Africa", 100, 940, "Aksum", "Red Sea trade power erecting towering carved monolith stelae and minting gold coin."],
-  ["Ethiopian Empire", "Africa", 1270, 1974, "Gondar", "Highland polity preserving Ge\u2019ez manuscripts and rock-hewn churches of Lalibela."],
-  ["Land of Punt", "Africa", -2500, -1e3, "Horn of Africa", "Ancient maritime trading realm renowned in Egyptian temple reliefs for frankincense."],
-  ["Nok Culture", "Africa", -1500, 500, "Jos Plateau", "West African pioneers of life-sized terracotta sculpture and early iron metallurgy."],
-  ["Ghana Empire (Wagadou)", "Africa", 300, 1235, "Koumbi Saleh", "Sahelian trading empire brokering trans-Saharan gold and salt caravans."],
-  ["Mali Empire", "Africa", 1235, 1670, "Niani", "Wealthy West African empire famed for Mansa Musa and Timbuktu\u2019s scholarly mosques."],
-  ["Songhai Empire", "Africa", 1430, 1591, "Gao", "Largest pre-colonial West African state hosting Sankore University libraries."],
-  ["Kanem\u2013Bornu Empire", "Africa", 700, 1900, "Njimi", "Central Sahelian dynasty thriving over a millennium around Lake Chad."],
-  ["Hausa Kingdoms", "Africa", 1e3, 1808, "Kano", "Network of walled caravan cities famed for textiles, leathercraft, and scholarship."],
-  ["Kingdom of Benin", "Africa", 1180, 1897, "Benin City", "Forest kingdom celebrated for lost-wax cast brass plaques and vast earthworks."],
-  ["Oyo Empire", "Africa", 1300, 1896, "Oyo-Ile", "Yoruba cavalry empire balancing regional kingship with council oversight."],
-  ["Kingdom of Ife", "Africa", 1e3, 1420, "Ile-Ife", "Sacred Yoruba city producing extraordinarily naturalistic bronze and terracotta heads."],
-  ["Ashanti Empire", "Africa", 1670, 1902, "Kumasi", "Forest state famed for kente weaving, gold weights, and the Golden Stool."],
-  ["Kingdom of Kongo", "Africa", 1390, 1914, "Mbanza-Kongo", "Central African federation engaging early diplomatic exchange with Europe."],
-  ["Kingdom of Great Zimbabwe", "Africa", 1100, 1450, "Great Zimbabwe", "Mortarless granite stone city commanding Indian Ocean gold and ivory trade."],
-  ["Mutapa Empire", "Africa", 1430, 1760, "Zvongombe", "Southern African successor state linked to coastal Swahili trading ports."],
-  ["Swahili Coast City-States", "Africa", 800, 1500, "Kilwa", "Coral-stone Indian Ocean ports blending Bantu, Arab, Persian, and Indian culture."],
-  ["Sultanate of Kilwa", "Africa", 957, 1513, "Kilwa Kisiwani", "Wealthy East African island port famed for Husuni Kubwa palace."],
-  ["Ajuran Sultanate", "Africa", 1300, 1699, "Mareeg", "Somali hydraulic empire building massive limestone reservoirs and coastal fortresses."],
-  ["Kingdom of Buganda", "Africa", 1300, 1966, "Kampala", "Great Lakes kingdom featuring sophisticated road networks and drum traditions."],
-  ["Merina Kingdom", "Africa", 1540, 1897, "Antananarivo", "Highland Madagascar dynasty unifying the island with terraced rice agriculture."],
-  ["Zulu Kingdom", "Africa", 1816, 1897, "uMgungundlovu", "Southern African nation unified under Shaka with innovative military tactics."],
-  ["Garamantes", "Africa", -500, 700, "Germa", "Saharan oasis civilization engineering underground foggara irrigation channels."],
-  ["Numidia", "Africa", -202, -46, "Cirta", "Berber kingdom in North Africa celebrated for cavalry and Hellenistic monuments."],
-  // Americas (26)
-  ["Olmec Civilization", "Americas", -1500, -400, "La Venta", "Mesoamerica\u2019s foundational culture famed for colossal basalt heads and early calendars."],
-  ["Zapotec Civilization", "Americas", -700, 1521, "Monte Alb\xE1n", "Oaxacan mountaintop city builders inventing early Mesoamerican writing systems."],
-  ["Teotihuacan", "Americas", -100, 650, "Teotihuacan", "Monumental highland metropolis anchored by the Pyramids of the Sun and Moon."],
-  ["Maya Civilization", "Americas", -2e3, 1697, "Tikal", "Mathematicians and astronomers crafting positional zero, hieroglyphs, and jungle pyramids."],
-  ["Toltec Civilization", "Americas", 900, 1150, "Tula", "Central Mexican warrior-artisan society leaving basalt Atlantean columns."],
-  ["Aztec (Mexica) Empire", "Americas", 1428, 1521, "Tenochtitlan", "Island metropolis engineered with chinampa floating gardens and grand aqueducts."],
-  ["Pur\xE9pecha Empire", "Americas", 1300, 1530, "Tzintzuntzan", "Western Mexican bronze-working empire famed for keyhole-shaped y\xE1cata pyramids."],
-  ["Mixtec Civilization", "Americas", 900, 1521, "Tilantongo", "Master goldsmiths and codex painters of southern Mexico\u2019s highland valleys."],
-  ["Caral-Supe Civilization", "Americas", -3500, -1800, "Caral", "Oldest known urban civilization of the Americas featuring sunken circular plazas."],
-  ["Chav\xEDn Culture", "Americas", -900, -200, "Chav\xEDn de Hu\xE1ntar", "Andean temple center uniting highland and coastal symbolic art traditions."],
-  ["Nazca Culture", "Americas", -100, 800, "Cahuachi", "Desert coast society famed for underground puquios aqueducts and giant geoglyphs."],
-  ["Moche Civilization", "Americas", 100, 700, "Huacas de Moche", "Northern Peruvian engineers crafting portrait ceramics and irrigation canals."],
-  ["Tiwanaku Empire", "Americas", 300, 1e3, "Tiwanaku", "Lake Titicaca civilization famed for precision stone masonry and raised fields."],
-  ["Wari Empire", "Americas", 600, 1e3, "Huari", "Highland Andean road builders prefiguring later Inca administrative highways."],
-  ["Chim\xFA Empire", "Americas", 900, 1470, "Chan Chan", "Coastal Peru builders raising the world\u2019s largest adobe walled city."],
-  ["Inca Empire (Tawantinsuyu)", "Americas", 1438, 1533, "Cusco", "Largest pre-Columbian empire uniting the Andes via seismic stonework and quipu cords."],
-  ["Muisca Confederation", "Americas", 600, 1541, "Bacat\xE1", "Colombian highland artisans behind the gold metallurgy tradition of El Dorado."],
-  ["Tairona Civilization", "Americas", 200, 1600, "Ciudad Perdida", "Sierra Nevada builders engineering terraced mountain villages above dense jungle."],
-  ["Mississippian Culture", "Americas", 800, 1600, "Cahokia", "North American mound-building society centered near modern St. Louis."],
-  ["Ancestral Puebloans", "Americas", 100, 1300, "Chaco Canyon", "Southwestern desert architects constructing cliff dwellings and astronomical alignments."],
-  ["Haudenosaunee Confederacy", "Americas", 1142, 2026, "Onondaga", "Iroquois Great Law democratic alliance inspiring participatory constitutional thought."],
-  ["Ta\xEDno Culture", "Americas", 1200, 1550, "Hispaniola", "Caribbean maritime farmers and ball-court builders shaping early Atlantic contact."],
-  ["United States", "Americas", 1776, 2026, "Washington, D.C.", "Federal republic driving modern aviation, computing, and space exploration.", "United States"],
-  ["Mexican Republic", "Americas", 1821, 2026, "Mexico City", "Latin American republic blending indigenous Mesoamerican and Hispanic heritage.", "Mexico"],
-  ["Empire & Republic of Brazil", "Americas", 1822, 2026, "Bras\xEDlia", "South America\u2019s largest nation famed for modernist architecture and biodiversity.", "Brazil"],
-  ["Inuit Arctic Culture", "Americas", 1e3, 2026, "Nunavut", "High-Arctic navigators mastering igloo thermal engineering, kayaks, and sea-ice lore.", "Inuit"],
-  // Oceania (8)
-  ["Lapita Culture", "Oceania", -1600, -500, "Vanuatu", "Ancestral Austronesian seafarers pioneering dentate pottery across the Pacific."],
-  ["Polynesian Voyagers", "Oceania", -1e3, 1700, "Raiatea", "Master celestial navigators settling Hawaii, Rapa Nui, and Aotearoa by outrigger."],
-  ["Rapa Nui (Easter Island)", "Oceania", 700, 1888, "Hanga Roa", "Isolated Pacific culture carving nearly 900 monolithic volcanic moai statues."],
-  ["Tu\u2019i Tonga Empire", "Oceania", 950, 1865, "Mu\u2019a", "Maritime Polynesian chiefdom projecting influence across Samoa, Fiji, and Niue."],
-  ["M\u0101ori Civilization", "Oceania", 1320, 2026, "Aotearoa", "Polynesian settlers of New Zealand famed for wood carving, p\u0101 forts, and oral history.", "M\u0101ori people"],
-  ["Aboriginal Australian Cultures", "Oceania", -65e3, 2026, "Continental", "World\u2019s oldest continuous living cultures grounded in Songlines and land stewardship.", "Aboriginal Australians"],
-  ["Hawaiian Kingdom", "Oceania", 1795, 1893, "Honolulu", "Unified Pacific archipelago kingdom blending ancient kapu stewardship with diplomacy."],
-  ["Nan Madol (Saudeleur)", "Oceania", 1100, 1628, "Pohnpei", "Micronesian stone megalithic city engineered across basalt coral lagoon islets."]
-];
-function slugify(input) {
-  return input.toLowerCase().replace(/[’'`]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-}
-var CHRONOS_CIVILIZATIONS = RAW_CIVS.map(
-  ([name, region, startYear, endYear, capital, summary, wikiTitle], idx) => ({
-    id: `civ-${idx + 1}-${slugify(name)}`,
-    name,
-    region,
-    startYear,
-    endYear,
-    capital,
-    summary,
-    wikiTitle: wikiTitle ?? name
-  })
-);
-
-// server/data/chronosFigures.ts
-var RAW_FIGURES = [
-  // Türkiye & Anatolia (52)
-  ["Mustafa Kemal Atat\xFCrk", "Reformer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1881, 1938, "Founder and first President of the modern Republic of T\xFCrkiye, leading sweeping civic, legal, and educational reforms."],
-  ["Mimar Sinan", "Architect", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1490, 1588, "Chief Ottoman architect designing over 300 monuments including S\xFCleymaniye and Selimiye mosques."],
-  ["Mehmed II (Fatih)", "Ruler", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1432, 1481, "Conqueror of Constantinople in 1453, patron of Renaissance arts, astronomy, and multilingual scholarship.", "Mehmed II"],
-  ["Suleiman the Magnificent", "Ruler", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1494, 1566, "Longest-reigning Ottoman sultan known as Kanuni for harmonizing imperial law and arts."],
-  ["Piri Reis", "Explorer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1465, 1553, "Ottoman admiral and cartographer famous for the 1513 world map and Kitab-\u0131 Bahriye."],
-  ["Hez\xE2rfen Ahmed \xC7elebi", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1609, 1640, "Legendary Ottoman aviation pioneer recorded flying across the Bosphorus from Galata Tower."],
-  ["Evliya \xC7elebi", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1611, 1682, "Prolific traveler authoring the ten-volume Seyahatn\xE2me chronicling 17th-century Eurasia."],
-  ["Katip \xC7elebi", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1609, 1657, "Ottoman polymath compiling monumental bibliographic and geographic encyclopedias."],
-  ["Takiy\xFCddin", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1526, 1585, "Astronomer and engineer building the Istanbul Observatory and early steam-powered spit.", "Taqi ad-Din Muhammad ibn Ma'ruf"],
-  ["Lag\xE2ri Hasan \xC7elebi", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1600, 1640, "Ottoman engineer remembered for an experimental gunpowder rocket flight over Sarayburnu."],
-  ["Sabiha G\xF6k\xE7en", "Explorer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1913, 2001, "World\u2019s first female combat pilot and pioneering aviator of early Republican T\xFCrkiye."],
-  ["Cahit Arf", "Mathematician", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1910, 1997, "Leading algebraist known for the Arf invariant, Hasse\u2013Arf theorem, and Arf rings."],
-  ["Aziz Sancar", "Scientist", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1946, 2026, "Nobel laureate biochemist uncovering mechanistic pathways of cellular DNA repair."],
-  ["Feza G\xFCrsey", "Scientist", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1921, 1992, "Theoretical physicist advancing chiral symmetry models in particle physics."],
-  ["Oktay Sinano\u011Flu", "Scientist", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1935, 2015, "Physical chemist known for many-electron theory of atoms and molecules."],
-  ["Yunus Emre", "Writer", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1238, 1320, "Iconic Anatolian mystical poet shaping plain-spoken Turkish literary humanism."],
-  ["Mevlana Rumi", "Philosopher", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1207, 1273, "Poet and mystic philosopher based in Konya whose Masnavi resonates worldwide.", "Rumi"],
-  ["Nasreddin Hodja", "Philosopher", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1208, 1284, "Beloved Anatolian satirist and folk philosopher remembered for witty parables."],
-  ["Hac\u0131 Bekta\u015F-\u0131 Veli", "Philosopher", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1209, 1271, "Humanist mystic advocating equality, education, and mutual compassion in Anatolia."],
-  ["Karacao\u011Flan", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1606, 1679, "Lyrical folk bard of the Taurus mountains shaping Anatolian oral poetry."],
-  ["Fuz\xFBl\xEE", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1494, 1556, "Master poet writing lyrical classics across Turkish, Persian, and Arabic."],
-  ["B\xE2k\xEE", "Writer", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1526, 1600, "Celebrated \u201CSultan of Poets\u201D during classical Ottoman literary apex."],
-  ["Osman Hamdi Bey", "Artist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1842, 1910, "Painter, archaeologist, and founder of the Istanbul Archaeology Museums and art academy."],
-  ["Matrak\xE7\u0131 Nasuh", "Mathematician", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1480, 1564, "Mathematician, miniaturist, and cartographer painting fortified cities along imperial campaigns."],
-  ["Ali Ku\u015F\xE7u", "Scientist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1403, 1474, "Astronomer and mathematician bridging Samarkand\u2019s observatory with Istanbul\u2019s madrasas."],
-  ["Al-Jazari", "Scientist", "Artuqids", "T\xFCrkiye & Anatolia", 1136, 1206, "Master mechanical engineer in Diyarbak\u0131r inventing crankshafts, clocks, and programmable automata.", "Ismail al-Jazari"],
-  ["N\xE2z\u0131m Hikmet", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1902, 1963, "Modernist poet transforming 20th-century Turkish free verse and global lyric poetry."],
-  ["Ya\u015Far Kemal", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1923, 2015, "Epic novelist capturing the landscapes and folklore of \xC7ukurova and Anatolia."],
-  ["Halide Edib Ad\u0131var", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1884, 1964, "Novelist, educator, and prominent voice for women\u2019s rights and national independence."],
-  ["Orhan Pamuk", "Writer", "Republic of T\xFCrkiye", "T\xFCrkiye & Anatolia", 1952, 2026, "Nobel laureate novelist exploring Istanbul\u2019s memory, identity, and East\u2013West heritage."],
-  ["Thales of Miletus", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -624, -546, "First known Greek natural philosopher predicting solar eclipses and foundational geometry."],
-  ["Heraclitus", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -535, -475, "Ephesian thinker proposing constant cosmic flux and dynamic equilibrium."],
-  ["Anaximander", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -610, -546, "Early cosmologist mapping the known world and theorizing the boundless apeiron."],
-  ["Anaxagoras", "Philosopher", "Ionian League", "T\xFCrkiye & Anatolia", -500, -428, "Anatolian philosopher introducing nous (cosmic mind) and explaining eclipses accurately."],
-  ["Herodotus", "Writer", "Caria", "T\xFCrkiye & Anatolia", -484, -425, "Born in Halicarnassus, hailed as the \u201CFather of History\u201D for his Histories."],
-  ["Diogenes of Sinope", "Philosopher", "Paphlagonia", "T\xFCrkiye & Anatolia", -412, -323, "Iconoclastic Cynic philosopher advocating radical simplicity and cosmopolitanism."],
-  ["Strabo", "Explorer", "Kingdom of Pontus", "T\xFCrkiye & Anatolia", -64, 24, "Geographer from Amasya compiling the 17-volume Geographica of the ancient world."],
-  ["Galen", "Scientist", "Kingdom of Pergamon", "T\xFCrkiye & Anatolia", 129, 216, "Physician from Pergamon whose anatomical treatises guided medicine for over a millennium."],
-  ["Hippodamus of Miletus", "Architect", "Ionian League", "T\xFCrkiye & Anatolia", -498, -408, "Ancient urban planner credited with systematizing the orthogonal grid city plan."],
-  ["Justinian I", "Ruler", "Byzantine Empire", "T\xFCrkiye & Anatolia", 482, 565, "Emperor commissioning Hagia Sophia and the enduring Corpus Juris Civilis legal code."],
-  ["Theodora", "Ruler", "Byzantine Empire", "T\xFCrkiye & Anatolia", 500, 548, "Influential empress advancing women\u2019s legal protections and imperial resilience."],
-  ["Anthemius of Tralles", "Architect", "Byzantine Empire", "T\xFCrkiye & Anatolia", 474, 534, "Mathematician and co-architect engineering Hagia Sophia\u2019s revolutionary pendentive dome."],
-  ["Isidore of Miletus", "Architect", "Byzantine Empire", "T\xFCrkiye & Anatolia", 442, 537, "Physicist and co-architect collaborating on the structural geometry of Hagia Sophia."],
-  ["Mithridates VI", "Ruler", "Kingdom of Pontus", "T\xFCrkiye & Anatolia", -135, -63, "Polyglot Black Sea king challenging Roman expansion for decades."],
-  ["King Croesus", "Ruler", "Lydia", "T\xFCrkiye & Anatolia", -585, -546, "Wealthy Lydian monarch standardizing pure gold and silver coinage at Sardis."],
-  ["Barbaros Hayreddin Pasha", "Strategist", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1478, 1546, "Grand Admiral securing Ottoman naval supremacy across the Mediterranean.", "Hayreddin Barbarossa"],
-  ["K\u0131l\u0131\xE7 Arslan II", "Ruler", "Sultanate of Rum", "T\xFCrkiye & Anatolia", 1113, 1192, "Seljuk sultan fortifying trade highways and building monumental stone bridges."],
-  ["Sultan Alp Arslan", "Ruler", "Great Seljuk Empire", "T\xFCrkiye & Anatolia", 1029, 1072, "Seljuk ruler opening Anatolia to Turkmen settlement after Manzikert in 1071."],
-  ["Osman I", "Ruler", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1258, 1326, "Founder of the Ottoman beylik in northwestern Anatolia."],
-  ["Hattusili III", "Ruler", "Hittite Empire", "T\xFCrkiye & Anatolia", -1310, -1237, "Hittite king co-signing the world\u2019s earliest surviving peace treaty with Ramesses II."],
-  ["Puduhepa", "Ruler", "Hittite Empire", "T\xFCrkiye & Anatolia", -1290, -1210, "Prominent Hittite queen co-signing state diplomacy alongside Hattusili III."],
-  ["Mimar Hayruddin", "Architect", "Ottoman Empire", "T\xFCrkiye & Anatolia", 1450, 1515, "Ottoman architect designing Istanbul\u2019s Bayezid II Mosque and monumental bridges."],
-  // MENA (56)
-  ["Hammurabi", "Ruler", "Old Babylonian Empire", "MENA", -1810, -1750, "Babylonian monarch inscribing one of humanity\u2019s earliest comprehensive written law codes."],
-  ["Sargon of Akkad", "Ruler", "Akkadian Empire", "MENA", -2350, -2279, "Founder of history\u2019s first documented multi-city empire in Mesopotamia."],
-  ["Nebuchadnezzar II", "Ruler", "Neo-Babylonian Empire", "MENA", -642, -562, "Rebuilder of Babylon\u2019s glazed Ishtar Gate, processional way, and temples."],
-  ["Gilgamesh", "Ruler", "Sumer", "MENA", -2900, -2500, "King of Uruk immortalized in the world\u2019s earliest surviving epic poem."],
-  ["Imhotep", "Architect", "Old Kingdom of Egypt", "MENA", -2667, -2600, "Polymath architect of the Step Pyramid of Djoser and revered ancient physician."],
-  ["Khufu", "Ruler", "Old Kingdom of Egypt", "MENA", -2589, -2566, "Pharaoh commissioning the Great Pyramid of Giza, tallest structure for 3,800 years."],
-  ["Hatshepsut", "Ruler", "New Kingdom of Egypt", "MENA", -1507, -1458, "Female pharaoh expanding trade to Punt and erecting the terraced Deir el-Bahari temple."],
-  ["Akhenaten", "Ruler", "New Kingdom of Egypt", "MENA", -1380, -1334, "Reformer pharaoh founding Amarna and transforming royal art style."],
-  ["Nefertiti", "Ruler", "New Kingdom of Egypt", "MENA", -1370, -1330, "Queen of Egypt remembered through her iconic painted limestone bust."],
-  ["Tutankhamun", "Ruler", "New Kingdom of Egypt", "MENA", -1341, -1323, "Young pharaoh whose nearly intact tomb revealed New Kingdom craftsmanship."],
-  ["Ramesses II", "Ruler", "New Kingdom of Egypt", "MENA", -1303, -1213, "Prolific builder of Abu Simbel and signatory of the Kadesh peace treaty."],
-  ["Cleopatra VII", "Ruler", "Ptolemaic Kingdom", "MENA", -69, -30, "Multilingual final pharaoh navigating late Mediterranean diplomacy."],
-  ["Hypatia", "Mathematician", "Ptolemaic Kingdom", "MENA", 355, 415, "Alexandrian astronomer, mathematician, and Neoplatonist philosopher."],
-  ["Euclid", "Mathematician", "Ptolemaic Kingdom", "MENA", -325, -265, "Author of the Elements, laying the axiomatic foundation of geometry for two millennia."],
-  ["Eratosthenes", "Scientist", "Ptolemaic Kingdom", "MENA", -276, -194, "Chief Librarian of Alexandria calculating Earth\u2019s circumference using shadow angles."],
-  ["Ptolemy (Claudius)", "Scientist", "Ptolemaic Kingdom", "MENA", 100, 170, "Alexandrian astronomer compiling the Almagest and Geographia.", "Ptolemy"],
-  ["Cyrus the Great", "Ruler", "Achaemenid Empire", "MENA", -600, -530, "Founder of the Achaemenid Empire issuing the tolerant Cyrus Cylinder."],
-  ["Darius I", "Ruler", "Achaemenid Empire", "MENA", -550, -486, "Organizer of the Royal Road, satrapies, and Persepolis ceremonial palaces."],
-  ["Queen Zenobia", "Ruler", "Palmyrene Empire", "MENA", 240, 274, "Scholarly ruler of Palmyra forging a short-lived desert empire."],
-  ["Hannibal Barca", "Strategist", "Carthaginian Empire", "MENA", -247, -183, "Carthaginian general famously crossing the Alps with war elephants.", "Hannibal"],
-  ["Al-Khwarizmi", "Mathematician", "Abbasid Caliphate", "MENA", 780, 850, "Father of algebra and algorithms at Baghdad\u2019s House of Wisdom."],
-  ["Ibn Sina (Avicenna)", "Scientist", "Buyid Dynasty", "MENA", 980, 1037, "Physician-philosopher authoring the Canon of Medicine used in Europe for centuries.", "Avicenna"],
-  ["Al-Biruni", "Scientist", "Ghaznavid Empire", "MENA", 973, 1048, "Polymath measuring Earth\u2019s radius accurately and studying Indian astronomy and cultures."],
-  ["Ibn al-Haytham (Alhazen)", "Scientist", "Fatimid Caliphate", "MENA", 965, 1040, "Founder of modern optics and experimental scientific method via camera obscura.", "Ibn al-Haytham"],
-  ["Al-Razi (Rhazes)", "Scientist", "Abbasid Caliphate", "MENA", 865, 925, "Pioneering clinician distinguishing smallpox from measles and compiling medical texts."],
-  ["Omar Khayyam", "Mathematician", "Great Seljuk Empire", "MENA", 1048, 1131, "Poet of the Rubaiyat and mathematician solving cubic equations geometrically."],
-  ["Al-Kindi", "Philosopher", "Abbasid Caliphate", "MENA", 801, 873, "Early Arab philosopher introducing Greek thought and frequency analysis cryptography."],
-  ["Al-Farabi", "Philosopher", "Abbasid Caliphate", "MENA", 872, 950, "Logician and music theorist celebrated as the \u201CSecond Teacher\u201D after Aristotle."],
-  ["Al-Zahrawi (Abulcasis)", "Scientist", "Emirate & Caliphate of C\xF3rdoba", "MENA", 936, 1013, "Pioneer surgeon illustrating over 200 surgical tools in Kitab al-Tasrif."],
-  ["Ibn Battuta", "Explorer", "Marinid / Global", "MENA", 1304, 1369, "Moroccan traveler journeying over 117,000 km across Africa, Asia, and Europe."],
-  ["Ibn Khaldun", "Philosopher", "Hafsid / Mamluk", "MENA", 1332, 1406, "Historian and forerunner of sociology authoring the analytical Muqaddimah."],
-  ["Ibn Rushd (Averroes)", "Philosopher", "Almohad Caliphate", "MENA", 1126, 1198, "Andalusian philosopher whose Aristotle commentaries reshaped European scholasticism."],
-  ["Jabir ibn Hayyan", "Scientist", "Abbasid Caliphate", "MENA", 721, 815, "Early chemist pioneering distillation, crystallization, and laboratory apparatus."],
-  ["Al-Idrisi", "Explorer", "Norman Sicily / MENA", "MENA", 1100, 1165, "Cartographer compiling the Tabula Rogeriana, medieval world\u2019s most accurate atlas."],
-  ["Al-Zarqali", "Scientist", "Al-Andalus", "MENA", 1029, 1087, "Andalusian astronomer designing the universal astrolabe and Toledo tables."],
-  ["Mariam al-Astrulabi", "Scientist", "Hamdanid / Abbasid", "MENA", 920, 980, "10th-century Syrian astrolabe maker advancing astronomical instrumentation."],
-  ["Fatima al-Fihri", "Reformer", "Idrisid / Morocco", "MENA", 800, 880, "Founder of Al-Qarawiyyin in Fez, the oldest continually operating degree university."],
-  ["Harun al-Rashid", "Ruler", "Abbasid Caliphate", "MENA", 766, 809, "Caliph presiding over Baghdad\u2019s cosmopolitan scientific and diplomatic golden era."],
-  ["Al-Ma\u2019mun", "Ruler", "Abbasid Caliphate", "MENA", 786, 833, "Caliph expanding the House of Wisdom translation movement and geodesic surveys."],
-  ["Saladin (Salah ad-Din)", "Strategist", "Ayyubid Dynasty", "MENA", 1137, 1193, "Sultan revered across traditions for chivalry, diplomacy, and uniting the Levant.", "Saladin"],
-  ["Ferdowsi", "Writer", "Samanid / Ghaznavid", "MENA", 940, 1020, "Persian poet crafting the monumental Shahnameh national epic."],
-  ["Hafez", "Writer", "Muzaffarid Persia", "MENA", 1315, 1390, "Shiraz lyric poet revered for subtle ghazals and humanist philosophy."],
-  ["Saadi Shirazi", "Writer", "Persia", "MENA", 1210, 1291, "Author of Gulistan and Bustan uniting wisdom tales with ethical poetry."],
-  ["Nizami Ganjavi", "Writer", "Eldiguzids", "MENA", 1141, 1209, "Master romantic epic poet inspiring centuries of manuscript illustration."],
-  ["Shah Abbas I", "Ruler", "Safavid Empire", "MENA", 1571, 1629, "Patron transforming Isfahan into one of the early modern world\u2019s architectural jewels."],
-  ["Nasir al-Din al-Tusi", "Mathematician", "Ilkhanate", "MENA", 1201, 1274, "Astronomer founding Maragheh Observatory and creating the Tusi-couple geometric model."],
-  ["Ibn al-Nafis", "Scientist", "Mamluk Sultanate", "MENA", 1213, 1288, "Physician accurately describing pulmonary blood circulation centuries before Harvey."],
-  ["Al-Mansur", "Ruler", "Abbasid Caliphate", "MENA", 714, 775, "Caliph founding the circular Round City of Baghdad as an imperial capital."],
-  ["Kahlil Gibran", "Writer", "Modern Levant", "MENA", 1883, 1931, "Lebanese-American writer and artist best known for The Prophet."],
-  ["Naguib Mahfouz", "Writer", "Modern Egypt", "MENA", 1911, 2006, "Nobel laureate chronicling modern Cairo society across epic novels."],
-  ["Ahmed Zewail", "Scientist", "Modern Egypt", "MENA", 1946, 2016, "Nobel laureate founding femtochemistry to observe chemical reactions in real time."],
-  ["Zaha Hadid", "Architect", "Modern Iraq / UK", "MENA", 1950, 2016, "Pritzker-winning architect pioneering fluid parametric curvilinear glass structures."],
-  ["Umm Kulthum", "Artist", "Modern Egypt", "MENA", 1898, 1975, "Iconic vocalist uniting audiences across the entire Arabic-speaking world."],
-  ["Edward Said", "Philosopher", "Modern Palestine / US", "MENA", 1935, 2003, "Cultural critic reshaping global postcolonial literary and historical studies."],
-  ["Queen Bilqis (Sheba)", "Ruler", "Kingdom of Saba", "MENA", -1e3, -930, "Legendary southern Arabian sovereign celebrated across historical trade traditions.", "Queen of Sheba"],
-  ["Maimonides", "Philosopher", "Almohad / Ayyubid", "MENA", 1138, 1204, "C\xF3rdoba-born physician and philosopher bridging Jewish, Islamic, and Greek thought."],
-  // Europe (86)
-  ["Socrates", "Philosopher", "Classical Athens", "Europe", -470, -399, "Founder of Western moral philosophy and the dialectical method of inquiry."],
-  ["Plato", "Philosopher", "Classical Athens", "Europe", -428, -348, "Founder of the Academy authoring The Republic on justice, knowledge, and politics."],
-  ["Aristotle", "Philosopher", "Macedonian Empire", "Europe", -384, -322, "Polymath systematizing logic, biology, ethics, poetics, and political theory."],
-  ["Pythagoras", "Mathematician", "Classical Greece", "Europe", -570, -495, "Mathematician linking geometry, musical ratios, and numerical harmony."],
-  ["Archimedes", "Scientist", "Classical Syracuse", "Europe", -287, -212, "Engineer discovering buoyancy, lever mechanics, and infinitesimal approximations."],
-  ["Hippocrates", "Scientist", "Classical Greece", "Europe", -460, -370, "Physician from Kos establishing clinical observation and medical ethics."],
-  ["Pericles", "Ruler", "Classical Athens", "Europe", -495, -429, "Statesman guiding Athens\u2019 democratic golden age and Parthenon program."],
-  ["Alexander the Great", "Strategist", "Macedonian Empire", "Europe", -356, -323, "Military genius uniting Mediterranean and Persian worlds into Hellenistic cities."],
-  ["Sophocles", "Writer", "Classical Athens", "Europe", -497, -406, "Tragedian crafting Antigone and Oedipus Rex exploring fate and civic ethics."],
-  ["Homer", "Writer", "Archaic Greece", "Europe", -850, -750, "Epic poet traditionally credited with composing the Iliad and Odyssey."],
-  ["Julius Caesar", "Strategist", "Roman Republic", "Europe", -100, -44, "General, statesman, and author reshaping the transition to the Roman Empire."],
-  ["Augustus", "Ruler", "Roman Empire", "Europe", -63, 14, "First Roman emperor initiating two centuries of Pax Romana civic stability."],
-  ["Marcus Aurelius", "Philosopher", "Roman Empire", "Europe", 121, 180, "Stoic emperor writing Meditations on duty, self-mastery, and resilience."],
-  ["Cicero", "Philosopher", "Roman Republic", "Europe", -106, -43, "Orator and statesman shaping Roman rhetoric, civic republicanism, and Latin prose."],
-  ["Virgil", "Writer", "Roman Empire", "Europe", -70, -19, "Poet composing the Aeneid national epic of Rome\u2019s mythical origins."],
-  ["Vitruvius", "Architect", "Roman Empire", "Europe", -80, -15, "Engineer writing De architectura on proportion, durability, and civic building."],
-  ["Seneca", "Philosopher", "Roman Empire", "Europe", -4, 65, "Stoic essayist and dramatist exploring equanimity and ethical citizenship."],
-  ["Trajan", "Ruler", "Roman Empire", "Europe", 53, 117, "Emperor expanding Rome to peak extent and commissioning major public works."],
-  ["Hadrian", "Ruler", "Roman Empire", "Europe", 76, 138, "Emperor rebuilding the Pantheon and fortifying frontier zones across Europe."],
-  ["Constantine the Great", "Ruler", "Roman Empire", "Europe", 272, 337, "Emperor founding Constantinople and legalizing Christianity in the empire."],
-  ["Charlemagne", "Ruler", "Carolingian Empire", "Europe", 748, 814, "King reviving education, script standardization, and Western European unity."],
-  ["Hildegard of Bingen", "Philosopher", "Holy Roman Empire", "Europe", 1098, 1179, "Polymath abbess composing sacred music, botanical medicine, and cosmology."],
-  ["Thomas Aquinas", "Philosopher", "Medieval Italy", "Europe", 1225, 1274, "Scholastic thinker synthesizing Aristotelian logic with medieval theology."],
-  ["Dante Alighieri", "Writer", "Republic of Florence", "Europe", 1265, 1321, "Author of the Divine Comedy elevating vernacular Italian literature."],
-  ["Petrarch", "Writer", "Renaissance Italy", "Europe", 1304, 1374, "Early humanist sparking classical manuscript recovery across Europe."],
-  ["Johannes Gutenberg", "Scientist", "Holy Roman Empire", "Europe", 1400, 1468, "Inventor of European movable-type printing accelerating global literacy."],
-  ["Filippo Brunelleschi", "Architect", "Republic of Florence", "Europe", 1377, 1446, "Renaissance engineer raising Florence\u2019s monumental masonry dome and linear perspective."],
-  ["Leonardo da Vinci", "Artist", "Duchy of Milan", "Europe", 1452, 1519, "Archetypal polymath uniting painting, anatomy, aerodynamics, and engineering."],
-  ["Michelangelo", "Artist", "Republic of Florence", "Europe", 1475, 1564, "Sculptor, painter, and architect behind David, the Sistine Chapel, and St. Peter\u2019s dome."],
-  ["Raphael", "Artist", "Papal States", "Europe", 1483, 1520, "High Renaissance painter celebrated for The School of Athens and harmonious perspective."],
-  ["Donatello", "Artist", "Republic of Florence", "Europe", 1386, 1466, "Sculptor reviving classical contrapposto and early bronze casting."],
-  ["Niccol\xF2 Machiavelli", "Philosopher", "Republic of Florence", "Europe", 1469, 1527, "Political theorist analyzing realpolitik and republican statecraft in The Prince."],
-  ["William Shakespeare", "Writer", "Kingdom of England", "Europe", 1564, 1616, "Playwright and poet transforming world theater with timeless studies of humanity."],
-  ["Miguel de Cervantes", "Writer", "Spanish Empire", "Europe", 1547, 1616, "Author of Don Quixote, pioneering the modern psychological novel."],
-  ["Nicolaus Copernicus", "Scientist", "Polish\u2013Lithuanian Commonwealth", "Europe", 1473, 1543, "Astronomer placing the Sun near the center of planetary orbits."],
-  ["Tycho Brahe", "Scientist", "Kingdom of Denmark", "Europe", 1546, 1601, "Meticulous pre-telescope observer compiling planetary position tables."],
-  ["Johannes Kepler", "Scientist", "Holy Roman Empire", "Europe", 1571, 1630, "Astronomer discovering the three mathematical laws of planetary motion."],
-  ["Galileo Galilei", "Scientist", "Grand Duchy of Tuscany", "Europe", 1564, 1642, "Pioneer of telescopic astronomy, Jupiter\u2019s moons, and quantitative kinematics."],
-  ["Ren\xE9 Descartes", "Philosopher", "Dutch Republic", "Europe", 1596, 1650, "Founder of analytical geometry and modern rationalist philosophy."],
-  ["Blaise Pascal", "Mathematician", "Kingdom of France", "Europe", 1623, 1662, "Mathematician inventing early mechanical calculators and probability theory."],
-  ["Isaac Newton", "Scientist", "Kingdom of England", "Europe", 1643, 1727, "Formulator of universal gravitation, classical mechanics, optics, and calculus."],
-  ["Gottfried Wilhelm Leibniz", "Mathematician", "Holy Roman Empire", "Europe", 1646, 1716, "Co-inventor of calculus and pioneer of binary arithmetic underlying computing."],
-  ["Baruch Spinoza", "Philosopher", "Dutch Republic", "Europe", 1632, 1677, "Enlightenment philosopher advocating rational inquiry and democratic tolerance."],
-  ["John Locke", "Philosopher", "Kingdom of England", "Europe", 1632, 1704, "Thinker formulating social-contract liberty, empiricism, and natural rights."],
-  ["Voltaire", "Philosopher", "Kingdom of France", "Europe", 1694, 1778, "Enlightenment satirist championing civil liberties and freedom of expression."],
-  ["Jean-Jacques Rousseau", "Philosopher", "Republic of Geneva", "Europe", 1712, 1778, "Philosopher exploring democratic sovereignty, education, and human nature."],
-  ["Immanuel Kant", "Philosopher", "Kingdom of Prussia", "Europe", 1724, 1804, "Epistemologist and ethicist shaping modern moral and political philosophy."],
-  ["Adam Smith", "Philosopher", "Kingdom of Great Britain", "Europe", 1723, 1790, "Pioneer of modern economics examining markets, labor, and moral sentiments."],
-  ["Mary Wollstonecraft", "Reformer", "Kingdom of Great Britain", "Europe", 1759, 1797, "Early feminist philosopher advocating equal education for women."],
-  ["Johann Sebastian Bach", "Artist", "Holy Roman Empire", "Europe", 1685, 1750, "Baroque composer perfecting polyphonic counterpoint and keyboard repertoire."],
-  ["Wolfgang Amadeus Mozart", "Artist", "Holy Roman Empire", "Europe", 1756, 1791, "Prolific classical composer shaping opera, symphonies, and chamber music."],
-  ["Ludwig van Beethoven", "Artist", "German Confederation", "Europe", 1770, 1827, "Revolutionary composer bridging Classical architecture and Romantic emotion."],
-  ["Rembrandt", "Artist", "Dutch Republic", "Europe", 1606, 1669, "Master of light, psychological portraiture, and Golden Age etching."],
-  ["Johannes Vermeer", "Artist", "Dutch Republic", "Europe", 1632, 1675, "Painter of luminous domestic interiors and optical clarity."],
-  ["Vincent van Gogh", "Artist", "Netherlands", "Europe", 1853, 1890, "Post-Impressionist painter transforming color and emotional brushwork."],
-  ["Pablo Picasso", "Artist", "Spain", "Europe", 1881, 1973, "Co-founder of Cubism reshaping 20th-century visual abstraction."],
-  ["Claude Monet", "Artist", "French Republic", "Europe", 1840, 1926, "Founder of Impressionism capturing ephemeral light on water and landscapes."],
-  ["Frida Kahlo", "Artist", "Mexican Republic", "Americas", 1907, 1954, "Painter uniting surreal symbolism with Mexican folk heritage and autobiography.", "Frida Kahlo"],
-  ["Ada Lovelace", "Mathematician", "British Empire", "Europe", 1815, 1852, "Mathematician writing the world\u2019s first algorithm for a general computing engine."],
-  ["Charles Babbage", "Scientist", "British Empire", "Europe", 1791, 1871, "Inventor conceiving the programmable Analytical Engine precursor to computers."],
-  ["Michael Faraday", "Scientist", "British Empire", "Europe", 1791, 1867, "Experimentalist discovering electromagnetic induction and electric motor principles."],
-  ["James Clerk Maxwell", "Scientist", "British Empire", "Europe", 1831, 1879, "Physicist unifying electricity, magnetism, and light in four equations."],
-  ["Charles Darwin", "Scientist", "British Empire", "Europe", 1809, 1882, "Naturalist proposing evolution through natural selection."],
-  ["Louis Pasteur", "Scientist", "French Republic", "Europe", 1822, 1895, "Microbiologist advancing vaccination, pasteurization, and germ theory."],
-  ["Dmitri Mendeleev", "Scientist", "Russian Empire", "Europe", 1834, 1907, "Chemist formulating the predictive Periodic Table of chemical elements."],
-  ["Marie Curie", "Scientist", "Poland / France", "Europe", 1867, 1934, "First person winning two Nobel Prizes in separate sciences for radioactivity research."],
-  ["Albert Einstein", "Scientist", "Germany / Switzerland / US", "Europe", 1879, 1955, "Physicist transforming space, time, and energy with relativity and photoelectric laws."],
-  ["Niels Bohr", "Scientist", "Denmark", "Europe", 1885, 1962, "Quantum physicist modeling atomic energy shells and complementarity."],
-  ["Werner Heisenberg", "Scientist", "Germany", "Europe", 1901, 1976, "Physicist formulating quantum matrix mechanics and the uncertainty principle."],
-  ["Erwin Schr\xF6dinger", "Scientist", "Austria", "Europe", 1887, 1961, "Physicist deriving the foundational wave equation of quantum systems."],
-  ["Alan Turing", "Mathematician", "United Kingdom", "Europe", 1912, 1954, "Founder of theoretical computer science, universal Turing machines, and AI inquiry."],
-  ["Rosalind Franklin", "Scientist", "United Kingdom", "Europe", 1920, 1958, "X-ray crystallographer capturing Photo 51 crucial to DNA double-helix discovery."],
-  ["Emmy Noether", "Mathematician", "Germany", "Europe", 1882, 1935, "Algebraist proving Noether\u2019s theorem connecting symmetry and conservation laws."],
-  ["Carl Friedrich Gauss", "Mathematician", "German Confederation", "Europe", 1777, 1855, "\u201CPrince of Mathematicians\u201D advancing number theory, magnetism, and non-Euclidean geometry."],
-  ["Leonhard Euler", "Mathematician", "Switzerland / Russia", "Europe", 1707, 1783, "Prolific mathematician shaping graph theory, topology, and analysis notation."],
-  ["Nikola Tesla", "Scientist", "Serbia / Austrian Empire", "Europe", 1856, 1943, "Inventor pioneering alternating-current power grids, induction motors, and radio."],
-  ["Guglielmo Marconi", "Scientist", "Italy", "Europe", 1874, 1937, "Engineer pioneering transatlantic wireless telegraphy and radio broadcasting."],
-  ["Tim Berners-Lee", "Scientist", "United Kingdom", "Europe", 1955, 2026, "Computer scientist inventing the World Wide Web, HTTP, and HTML."],
-  ["Stephen Hawking", "Scientist", "United Kingdom", "Europe", 1942, 2018, "Cosmologist theorizing black hole radiation and popularizing theoretical physics."],
-  ["Leo Tolstoy", "Writer", "Russian Empire", "Europe", 1828, 1910, "Novelist crafting War and Peace and Anna Karenina on moral conscience."],
-  ["Fyodor Dostoevsky", "Writer", "Russian Empire", "Europe", 1821, 1881, "Psychological novelist probing free will, guilt, and existential ethics."],
-  ["Victor Hugo", "Writer", "French Republic", "Europe", 1802, 1885, "Author of Les Mis\xE9rables and champion of heritage preservation in Paris."],
-  ["Jane Austen", "Writer", "United Kingdom", "Europe", 1775, 1817, "Acute social novelist transforming modern narrative irony and realism."],
-  ["Mary Shelley", "Writer", "United Kingdom", "Europe", 1797, 1851, "Author of Frankenstein, founding modern speculative science fiction."],
-  ["Franz Kafka", "Writer", "Bohemia / Austria-Hungary", "Europe", 1883, 1924, "Modernist writer portraying bureaucratic alienation and existential absurdity."],
-  ["Elizabeth I", "Ruler", "Kingdom of England", "Europe", 1533, 1603, "Monarch presiding over England\u2019s cultural Renaissance and maritime growth."],
-  // Asia (64)
-  ["Confucius", "Philosopher", "Zhou Dynasty", "Asia", -551, -479, "Educator shaping East Asian ethics, governance, and reciprocal civic duty."],
-  ["Laozi", "Philosopher", "Zhou Dynasty", "Asia", -600, -531, "Sage traditionally credited with the Dao De Jing on natural harmony."],
-  ["Siddhartha Gautama (Buddha)", "Philosopher", "Ancient India", "Asia", -563, -483, "Philosopher and teacher founding Buddhism\u2019s contemplative ethics of compassion.", "The Buddha"],
-  ["Sun Tzu", "Strategist", "Zhou Dynasty", "Asia", -544, -496, "General and thinker authoring The Art of War on asymmetric strategy."],
-  ["Qin Shi Huang", "Ruler", "Qin Dynasty", "Asia", -259, -210, "First Emperor unifying China, standardizing weights, script, and the Terracotta Army."],
-  ["Emperor Wu of Han", "Ruler", "Han Dynasty", "Asia", -156, -87, "Expansionist Han ruler initiating imperial Silk Road diplomacy."],
-  ["Cai Lun", "Scientist", "Han Dynasty", "Asia", 50, 121, "Official refining lightweight bark-and-fiber papermaking."],
-  ["Zhang Heng", "Scientist", "Han Dynasty", "Asia", 78, 139, "Polymath inventing the world\u2019s earliest documented directional seismoscope."],
-  ["Bi Sheng", "Scientist", "Song Dynasty", "Asia", 990, 1051, "Artisan inventing ceramic movable-type printing four centuries before Gutenberg."],
-  ["Shen Kuo", "Scientist", "Song Dynasty", "Asia", 1031, 1095, "Polymath describing true-north compass navigation and geological erosion."],
-  ["Zheng He", "Explorer", "Ming Dynasty", "Asia", 1371, 1433, "Admiral leading massive treasure-fleet voyages across the Indian Ocean to East Africa."],
-  ["Empress Wu Zetian", "Ruler", "Tang Dynasty", "Asia", 624, 705, "Only reigning female emperor of China reforming civil service examinations."],
-  ["Li Bai", "Writer", "Tang Dynasty", "Asia", 701, 762, "Romantic Tang poet celebrated for vivid imagery of nature and wandering."],
-  ["Du Fu", "Writer", "Tang Dynasty", "Asia", 712, 770, "\u201CPoet-Historian\u201D capturing empathy and social realism across Tang China."],
-  ["Kublai Khan", "Ruler", "Yuan Dynasty", "Asia", 1215, 1294, "Emperor linking East Asian ports with Eurasian caravan networks."],
-  ["Genghis Khan", "Strategist", "Mongol Empire", "Asia", 1162, 1227, "Founder of the Mongol Empire connecting Eurasian trade, relay post, and diplomacy."],
-  ["Ashoka the Great", "Ruler", "Maurya Empire", "Asia", -304, -232, "Emperor turning from conquest toward nonviolence, hospitals, and stone edicts.", "Ashoka"],
-  ["Aryabhata", "Mathematician", "Gupta Empire", "Asia", 476, 550, "Astronomer proposing Earth\u2019s axial rotation and advancing decimal trigonometry."],
-  ["Brahmagupta", "Mathematician", "Classical India", "Asia", 598, 668, "First mathematician formalizing arithmetic rules for zero and negative numbers."],
-  ["Sushruta", "Scientist", "Ancient India", "Asia", -600, -500, "Ancient surgeon documenting reconstructive procedures and surgical instruments."],
-  ["Charaka", "Scientist", "Kushan Empire", "Asia", 100, 200, "Author of the foundational Charaka Samhita treatise on internal medicine."],
-  ["Chanakya (Kautilya)", "Philosopher", "Maurya Empire", "Asia", -375, -283, "Strategist authoring the Arthashastra on economics, law, and statecraft."],
-  ["Kalidasa", "Writer", "Gupta Empire", "Asia", 350, 420, "Classical Sanskrit dramatist and poet of Shakuntala."],
-  ["Srinivasa Ramanujan", "Mathematician", "Modern India", "Asia", 1887, 1920, "Intuitive genius uncovering groundbreaking infinite series and partition identities."],
-  ["C. V. Raman", "Scientist", "Modern India", "Asia", 1888, 1970, "Nobel physicist discovering inelastic light scattering (the Raman effect)."],
-  ["Akbar the Great", "Ruler", "Mughal Empire", "Asia", 1542, 1605, "Emperor championing interfaith dialogue, arts, and administrative reform.", "Akbar"],
-  ["Shah Jahan", "Ruler", "Mughal Empire", "Asia", 1592, 1666, "Patron commissioning the white marble Taj Mahal and Red Fort."],
-  ["Ustad Ahmad Lahori", "Architect", "Mughal Empire", "Asia", 1580, 1649, "Chief architect traditionally credited with designing the Taj Mahal complex."],
-  ["Rabindranath Tagore", "Writer", "Modern India", "Asia", 1861, 1941, "First non-European Nobel laureate in Literature, composer, and educator."],
-  ["Mahatma Gandhi", "Reformer", "Modern India", "Asia", 1869, 1948, "Leader inspiring global civil rights movements through nonviolent satyagraha."],
-  ["B. R. Ambedkar", "Reformer", "Modern India", "Asia", 1891, 1956, "Principal architect of India\u2019s constitution championing equal civic rights."],
-  ["Ulugh Beg", "Scientist", "Timurid Empire", "Asia", 1394, 1449, "Astronomer-prince measuring the sidereal year with extraordinary precision in Samarkand."],
-  ["Timur (Tamerlane)", "Strategist", "Timurid Empire", "Asia", 1336, 1405, "Conqueror transforming Samarkand into a monumental center of tiled architecture."],
-  ["Ali-Shir Nava\u2019i", "Writer", "Timurid Empire", "Asia", 1441, 1501, "Poet and statesman elevating Chagatai Turkic literature across Central Asia."],
-  ["Mahmud al-Kashgari", "Writer", "Karakhanid Khanate", "Asia", 1005, 1102, "Lexicographer compiling D\u012Bw\u0101n Lugh\u0101t al-Turk, the first Turkic dictionary and world map."],
-  ["Yusuf Khass Hajib", "Philosopher", "Karakhanid Khanate", "Asia", 1017, 1077, "Author of Kutadgu Bilig, foundational mirror-for-princes treatise on just governance."],
-  ["Sejong the Great", "Ruler", "Joseon Dynasty", "Asia", 1397, 1450, "Korean king sponsoring the scientific Hangul alphabet, sundials, and rain gauges."],
-  ["Yi Sun-sin", "Strategist", "Joseon Dynasty", "Asia", 1545, 1598, "Naval admiral famous for turtle-ship design and unbeaten defensive tactics."],
-  ["Jang Yeong-sil", "Scientist", "Joseon Dynasty", "Asia", 1390, 1450, "Inventor creating Korea\u2019s earliest automated water clocks and astronomical globes."],
-  ["Murasaki Shikibu", "Writer", "Nara & Heian Japan", "Asia", 973, 1014, "Author of The Tale of Genji, considered the world\u2019s earliest full novel."],
-  ["Katsushika Hokusai", "Artist", "Tokugawa Shogunate", "Asia", 1760, 1849, "Woodblock master creating The Great Wave off Kanagawa.", "Hokusai"],
-  ["Matsuo Bash\u014D", "Writer", "Tokugawa Shogunate", "Asia", 1644, 1694, "Poet perfecting the meditative haiku form across walking journals."],
-  ["Oda Nobunaga", "Strategist", "Tokugawa / Sengoku Japan", "Asia", 1534, 1582, "Statesman initiating the political unification of early modern Japan."],
-  ["Tokugawa Ieyasu", "Ruler", "Tokugawa Shogunate", "Asia", 1543, 1616, "Shogun establishing over 250 years of urban stability and literacy in Edo."],
-  ["Suryavarman II", "Ruler", "Khmer Empire", "Asia", 1095, 1150, "Khmer king commissioning the monumental sandstone complex of Angkor Wat."],
-  ["Jayavarman VII", "Ruler", "Khmer Empire", "Asia", 1122, 1218, "Builder of Angkor Thom, Bayon faces, hospitals, and stone roadhouses."],
-  ["Tu Youyou", "Scientist", "Modern China", "Asia", 1930, 2026, "Nobel laureate isolating artemisinin malaria therapy inspired by classical texts."],
-  ["Kalpana Chawla", "Explorer", "Modern India / US", "Asia", 1962, 2003, "First woman of Indian origin flying into orbit as an aerospace engineer."],
-  ["Subrahmanyan Chandrasekhar", "Scientist", "Modern India / US", "Asia", 1910, 1995, "Astrophysicist determining the mass limit of white dwarf stars."],
-  ["Homi J. Bhabha", "Scientist", "Modern India", "Asia", 1909, 1966, "Theoretical physicist pioneering nuclear science institutions in India."],
-  ["Rani Lakshmibai", "Strategist", "Modern India", "Asia", 1828, 1858, "Queen of Jhansi remembered for fearless civic defense."],
-  ["Xuanzang", "Explorer", "Tang Dynasty", "Asia", 602, 664, "Scholar-monk journeying overland to India and translating hundreds of manuscripts."],
-  ["Wang Xizhi", "Artist", "Eastern Jin China", "Asia", 303, 361, "Celebrated master of expressive East Asian brush calligraphy."],
-  ["Gajah Mada", "Strategist", "Majapahit Empire", "Asia", 1290, 1364, "Prime minister unifying the Indonesian archipelago under Majapahit."],
-  ["R. A. Kartini", "Reformer", "Modern Indonesia", "Asia", 1879, 1904, "Educator championing girls\u2019 schooling and women\u2019s empowerment in Java.", "Kartini"],
-  ["Jos\xE9 Rizal", "Reformer", "Modern Philippines", "Asia", 1861, 1896, "Polymath ophthalmologist and novelist inspiring peaceful civic reform."],
-  ["Chien-Shiung Wu", "Scientist", "Modern China / US", "Asia", 1912, 1997, "Experimental physicist confirming parity violation in weak nuclear interactions."],
-  ["Yang Chen-Ning", "Scientist", "Modern China", "Asia", 1922, 2026, "Nobel laureate co-developing Yang\u2013Mills gauge field theory."],
-  ["Hideki Yukawa", "Scientist", "Modern Japan", "Asia", 1907, 1981, "Japan\u2019s first Nobel laureate predicting the meson force carrier."],
-  ["Satoshi Nakamoto (pseud.)", "Scientist", "Contemporary Global", "Asia", 1975, 2026, "Anonymous architect publishing the decentralized ledger consensus paper.", "Satoshi Nakamoto"],
-  ["Sun Yat-sen", "Reformer", "Modern China", "Asia", 1866, 1925, "Physician and statesman advocating constitutional republican modernization."],
-  ["Emperor Meiji", "Ruler", "Modern Japan", "Asia", 1852, 1912, "Monarch overseeing Japan\u2019s rapid industrial and scientific modernization."],
-  ["King Seondeok", "Ruler", "Silla Kingdom", "Asia", 606, 647, "Queen building Cheomseongdae, East Asia\u2019s oldest surviving astronomical tower.", "Queen Seondeok of Silla"],
-  ["Bilge Khagan", "Ruler", "G\xF6kt\xFCrk Khaganate", "Asia", 683, 734, "Leader whose carved Orkhon inscriptions record early Turkic statecraft."],
-  // Africa (34)
-  ["Mansa Musa", "Ruler", "Mali Empire", "Africa", 1280, 1337, "Malinese emperor funding libraries, architects, and mosques across Timbuktu."],
-  ["Sundiata Keita", "Ruler", "Mali Empire", "Africa", 1217, 1255, "Founder of Mali credited with the oral Kouroukan Fouga civic charter."],
-  ["Askia Muhammad I", "Ruler", "Songhai Empire", "Africa", 1443, 1538, "Administrator reviving Timbuktu\u2019s university network and standardized weights."],
-  ["Ahmad Baba al-Timbukti", "Philosopher", "Songhai Empire", "Africa", 1556, 1627, "Prolific West African jurist and scholar preserving thousands of manuscripts."],
-  ["Piankhi (Piye)", "Ruler", "Kingdom of Kush", "Africa", -750, -714, "Nubian pharaoh uniting the entire Nile valley from Kush to the Delta.", "Piye"],
-  ["Queen Amanirenas", "Strategist", "Kingdom of Kush", "Africa", -60, -10, "Kandake queen defending Meroitic independence against Roman legions."],
-  ["King Ezana", "Ruler", "Kingdom of Aksum", "Africa", 320, 360, "Aksumite ruler issuing trilingual stone inscriptions and expanding Red Sea trade."],
-  ["Emperor Lalibela", "Architect", "Ethiopian Empire", "Africa", 1150, 1221, "Patron carving eleven monolithic churches directly down into volcanic bedrock."],
-  ["Queen Amina of Zazzau", "Strategist", "Hausa Kingdoms", "Africa", 1533, 1610, "Strategist fortifying Hausa caravan cities with massive earthen ramparts.", "Amina"],
-  ["Yaa Asantewaa", "Strategist", "Ashanti Empire", "Africa", 1840, 1921, "Queen Mother leading spirited defense of Ashanti sovereignty."],
-  ["Nzinga of Ndongo", "Ruler", "Ndongo / Matamba", "Africa", 1583, 1663, "Skilled diplomat and strategist resisting Portuguese expansion for decades."],
-  ["Shaka Zulu", "Strategist", "Zulu Kingdom", "Africa", 1787, 1828, "Leader unifying southern African clans with disciplined tactical formations.", "Shaka"],
-  ["Queen Ranavalona III", "Ruler", "Merina Kingdom", "Africa", 1861, 1917, "Final sovereign of Madagascar championing national schooling and diplomacy."],
-  ["Idris Alooma", "Ruler", "Kanem\u2013Bornu Empire", "Africa", 1542, 1603, "Statesman reforming administration, diplomacy, and Saharan trade security."],
-  ["Oba Ewuare", "Ruler", "Kingdom of Benin", "Africa", 1410, 1473, "King planning Benin City\u2019s massive boulevards, walls, and brass-casting guilds."],
-  ["Usman dan Fodio", "Reformer", "Sokoto Caliphate", "Africa", 1754, 1817, "Scholar and poet promoting widespread literacy and legal reform in West Africa."],
-  ["Nana Asma\u2019u", "Writer", "Sokoto Caliphate", "Africa", 1793, 1864, "Multilingual poet and pioneer of women\u2019s community education networks."],
-  ["Nelson Mandela", "Reformer", "Modern South Africa", "Africa", 1918, 2013, "Statesman leading peaceful transition to democratic equality and reconciliation."],
-  ["Wangari Maathai", "Reformer", "Modern Kenya", "Africa", 1940, 2011, "First African woman winning the Nobel Peace Prize through ecological restoration."],
-  ["Chinua Achebe", "Writer", "Modern Nigeria", "Africa", 1930, 2013, "Novelist of Things Fall Apart reshaping global postcolonial literature."],
-  ["Wole Soyinka", "Writer", "Modern Nigeria", "Africa", 1934, 2026, "First African Nobel laureate in Literature celebrating Yoruba drama and civic courage."],
-  ["Desmond Tutu", "Reformer", "Modern South Africa", "Africa", 1931, 2021, "Human rights leader chairing truth and reconciliation initiatives."],
-  ["Cheikh Anta Diop", "Philosopher", "Modern Senegal", "Africa", 1923, 1986, "Historian, physicist, and anthropologist researching African civilizational heritage."],
-  ["Miriam Makeba", "Artist", "Modern South Africa", "Africa", 1932, 2008, "Grammy-winning vocalist bringing African music and anti-apartheid advocacy worldwide."],
-  ["Haile Selassie", "Ruler", "Ethiopian Empire", "Africa", 1892, 1975, "Emperor founding modern schools and co-founding the Organisation of African Unity."],
-  ["Osei Tutu I", "Ruler", "Ashanti Empire", "Africa", 1660, 1717, "Co-founder uniting the Ashanti confederation around Kumasi.", "Osei Tutu"],
-  ["Taharqa", "Ruler", "Kingdom of Kush", "Africa", -721, -664, "Nubian pharaoh sponsoring major restorations at Karnak and Jebel Barkal."],
-  ["Kofi Annan", "Reformer", "Modern Ghana", "Africa", 1938, 2018, "UN Secretary-General awarded the Nobel Peace Prize for global diplomacy."],
-  ["Kwame Nkrumah", "Reformer", "Modern Ghana", "Africa", 1909, 1972, "First leader of independent Ghana advocating Pan-African solidarity."],
-  ["Queen Makeda", "Ruler", "Kingdom of Aksum", "Africa", -1e3, -940, "Foundational sovereign remembered in Ethiopian Kebra Nagast tradition.", "Queen of Sheba"],
-  ["King Mansa Sulayman", "Ruler", "Mali Empire", "Africa", 1300, 1360, "Ruler praised by Ibn Battuta for civic justice and stable trans-Saharan trade.", "Sulayman of Mali"],
-  ["Ewuare II (Heritage)", "Ruler", "Kingdom of Benin", "Africa", 1953, 2026, "Custodian preserving royal Benin bronzes and palace oral archives.", "Ewuare II"],
-  ["Saint Augustine", "Philosopher", "Roman North Africa", "Africa", 354, 430, "Philosopher born in Tagaste shaping Western theories of memory, time, and ethics.", "Augustine of Hippo"],
-  ["Terence", "Writer", "Roman North Africa", "Africa", -195, -159, "Carthage-born playwright famed for humanist Latin comedy.", "Terence"],
-  // Americas (52)
-  ["Pachacuti", "Ruler", "Inca Empire (Tawantinsuyu)", "Americas", 1418, 1471, "Emperor rebuilding Cusco and initiating monumental Machu Picchu stonework."],
-  ["Moctezuma II", "Ruler", "Aztec (Mexica) Empire", "Americas", 1466, 1520, "Ruler overseeing Tenochtitlan at peak urban engineering and trade."],
-  ["Nezahualcoyotl", "Philosopher", "Texcoco / Aztec", "Americas", 1402, 1472, "Poet-king engineering dikes, botanical gardens, and legal codes across Mexico Valley."],
-  ["Pakal the Great", "Ruler", "Maya Civilization", "Americas", 603, 683, "Ruler of Palenque transforming the city with inscribed temples and astronomical tombs.", "K'inich Janaab' Pakal"],
-  ["Sor Juana In\xE9s de la Cruz", "Writer", "Colonial Mexico", "Americas", 1648, 1695, "Baroque scholar and poet championing women\u2019s right to scientific and literary study."],
-  ["Toussaint Louverture", "Strategist", "Haiti", "Americas", 1743, 1803, "Leader spearheading the Haitian Revolution achieving emancipation and independence."],
-  ["Sim\xF3n Bol\xEDvar", "Strategist", "Gran Colombia", "Americas", 1783, 1830, "Statesman liberating multiple South American republics."],
-  ["Jos\xE9 de San Mart\xEDn", "Strategist", "Argentina / Peru", "Americas", 1778, 1850, "General crossing the Andes to advance South American independence."],
-  ["George Washington", "Ruler", "United States", "Americas", 1732, 1799, "First US President setting enduring precedent by peacefully relinquishing power."],
-  ["Benjamin Franklin", "Scientist", "United States", "Americas", 1706, 1790, "Polymath inventing bifocals, lightning rods, and civic lending libraries."],
-  ["Thomas Jefferson", "Reformer", "United States", "Americas", 1743, 1826, "Drafter of the Declaration of Independence and architect of Monticello."],
-  ["Abraham Lincoln", "Ruler", "United States", "Americas", 1809, 1865, "President preserving constitutional union and abolishing chattel slavery."],
-  ["Harriet Tubman", "Reformer", "United States", "Americas", 1822, 1913, "Abolitionist guiding scores to freedom along the Underground Railroad."],
-  ["Frederick Douglass", "Reformer", "United States", "Americas", 1817, 1895, "Orator, writer, and statesman advancing abolition and universal suffrage."],
-  ["Sojourner Truth", "Reformer", "United States", "Americas", 1797, 1883, "Advocate championing abolition and women\u2019s civic equality."],
-  ["Martin Luther King Jr.", "Reformer", "United States", "Americas", 1929, 1968, "Civil rights leader mobilizing nonviolent resistance for racial justice."],
-  ["Rosa Parks", "Reformer", "United States", "Americas", 1913, 2005, "Activist whose quiet refusal catalyzed the Montgomery Bus Boycott."],
-  ["George Washington Carver", "Scientist", "United States", "Americas", 1864, 1943, "Agricultural scientist revolutionizing sustainable crop rotation and soil renewal."],
-  ["Katherine Johnson", "Mathematician", "United States", "Americas", 1918, 2020, "NASA mathematician verifying orbital trajectories for Apollo Moon missions."],
-  ["Grace Hopper", "Scientist", "United States", "Americas", 1906, 1992, "Computer pioneer inventing the first compiler and shaping COBOL programming."],
-  ["Margaret Hamilton", "Scientist", "United States", "Americas", 1936, 2026, "Software engineer leading Apollo onboard flight control software design."],
-  ["Richard Feynman", "Scientist", "United States", "Americas", 1918, 1988, "Nobel physicist clarifying quantum electrodynamics and scientific curiosity."],
-  ["Carl Sagan", "Scientist", "United States", "Americas", 1934, 1996, "Astrophysicist communicating planetary science and the Pale Blue Dot perspective."],
-  ["Edwin Hubble", "Scientist", "United States", "Americas", 1889, 1953, "Astronomer demonstrating galaxies beyond the Milky Way and cosmic expansion."],
-  ["Vera Rubin", "Scientist", "United States", "Americas", 1928, 2016, "Astronomer uncovering galaxy rotation curves providing dark matter evidence."],
-  ["Linus Pauling", "Scientist", "United States", "Americas", 1901, 1994, "Quantum chemist winning unshared Nobel Prizes in Chemistry and Peace."],
-  ["Barbara McClintock", "Scientist", "United States", "Americas", 1902, 1992, "Geneticist discovering mobile genetic elements (transposons)."],
-  ["Rachel Carson", "Scientist", "United States", "Americas", 1907, 1964, "Marine biologist launching modern environmental stewardship with Silent Spring."],
-  ["Wright Brothers", "Scientist", "United States", "Americas", 1867, 1948, "Engineers achieving the first controlled powered heavier-than-air flights in 1903.", "Wright brothers"],
-  ["Thomas Edison", "Scientist", "United States", "Americas", 1847, 1931, "Prolific inventor advancing electric lighting, phonographs, and motion pictures."],
-  ["Alexander Graham Bell", "Scientist", "Canada / US", "Americas", 1847, 1922, "Inventor patenting the practical electric telephone and acoustic aids."],
-  ["Amelia Earhart", "Explorer", "United States", "Americas", 1897, 1937, "Pioneering aviator setting solo transatlantic flight records."],
-  ["Neil Armstrong", "Explorer", "United States", "Americas", 1930, 2012, "Astronaut becoming the first human to walk on the Moon in 1969."],
-  ["Sally Ride", "Explorer", "United States", "Americas", 1951, 2012, "Physicist and first American woman to launch into Earth orbit."],
-  ["Frank Lloyd Wright", "Architect", "United States", "Americas", 1867, 1959, "Architect integrating organic geometry with natural landscapes."],
-  ["Oscar Niemeyer", "Architect", "Empire & Republic of Brazil", "Americas", 1907, 2012, "Modernist architect sculpting the iconic concrete curves of Bras\xEDlia."],
-  ["Gabriel Garc\xEDa M\xE1rquez", "Writer", "Colombia", "Americas", 1927, 2014, "Nobel laureate crafting One Hundred Years of Solitude."],
-  ["Jorge Luis Borges", "Writer", "Argentina", "Americas", 1899, 1986, "Master of labyrinthine short fiction exploring infinity and libraries."],
-  ["Pablo Neruda", "Writer", "Chile", "Americas", 1904, 1973, "Nobel poet celebrating Latin American nature, love, and history."],
-  ["Gabriela Mistral", "Writer", "Chile", "Americas", 1889, 1957, "First Latin American Nobel laureate in Literature and educator."],
-  ["Diego Rivera", "Artist", "Mexican Republic", "Americas", 1886, 1957, "Muralist portraying Mexico\u2019s indigenous and industrial heritage."],
-  ["Mark Twain", "Writer", "United States", "Americas", 1835, 1910, "Humorist and novelist illuminating 19th-century American life."],
-  ["Emily Dickinson", "Writer", "United States", "Americas", 1830, 1886, "Lyric poet innovating slant rhyme and concise metaphysical imagery."],
-  ["Toni Morrison", "Writer", "United States", "Americas", 1931, 2019, "Nobel laureate probing memory, community, and heritage in America."],
-  ["Maya Angelou", "Writer", "United States", "Americas", 1928, 2014, "Poet, memoirist, and civil rights voice inspiring global readers."],
-  ["Edgar Allan Poe", "Writer", "United States", "Americas", 1809, 1849, "Author pioneering gothic literature and modern detective fiction."],
-  ["Santos Dumont", "Explorer", "Empire & Republic of Brazil", "Americas", 1873, 1932, "Brazilian aviation pioneer flying powered dirigibles and early monoplanes in Paris.", "Alberto Santos-Dumont"],
-  ["Mario Molina", "Scientist", "Mexican Republic", "Americas", 1943, 2020, "Nobel chemist alerting humanity to ozone layer depletion."],
-  ["Carlos Finlay", "Scientist", "Cuba", "Americas", 1833, 1915, "Epidemiologist identifying mosquitoes as vectors of yellow fever."],
-  ["Hiawatha", "Reformer", "Haudenosaunee Confederacy", "Americas", 1400, 1470, "Co-founder uniting five nations into a lasting democratic confederacy."],
-  ["Sequoyah", "Reformer", "Cherokee Nation", "Americas", 1770, 1843, "Silversmith independently inventing the Cherokee syllabary writing system."],
-  ["Chief Seattle", "Philosopher", "Duwamish / Suquamish", "Americas", 1786, 1866, "Pacific Northwest leader remembered for eloquent ecological stewardship."],
-  // Oceania (12)
-  ["Tupaia", "Explorer", "Polynesian Voyagers", "Oceania", 1725, 1770, "Raiatean master navigator mapping dozens of Pacific islands from celestial memory."],
-  ["Ernest Rutherford", "Scientist", "New Zealand", "Oceania", 1871, 1937, "Father of nuclear physics discovering the atomic nucleus and proton."],
-  ["Kate Sheppard", "Reformer", "New Zealand", "Oceania", 1848, 1934, "Leader helping New Zealand become the first nation with women\u2019s suffrage."],
-  ["Edmund Hillary", "Explorer", "New Zealand", "Oceania", 1919, 2008, "Mountaineer completing the first confirmed ascent of Everest alongside Tenzing Norgay."],
-  ["David Unaipon", "Scientist", "Aboriginal Australian Cultures", "Oceania", 1872, 1967, "Ngarrindjeri inventor, author, and advocate improving mechanical shears."],
-  ["Albert Namatjira", "Artist", "Aboriginal Australian Cultures", "Oceania", 1902, 1959, "Watercolor master transforming depictions of Central Australia\u2019s MacDonnell Ranges."],
-  ["Queen Lili\u02BBuokalani", "Ruler", "Hawaiian Kingdom", "Oceania", 1838, 1917, "Final sovereign of Hawaii and composer of Aloha \u02BBOe.", "Lili\u02BBuokalani"],
-  ["King Kamehameha I", "Ruler", "Hawaiian Kingdom", "Oceania", 1758, 1819, "Unifier of the Hawaiian Islands authoring the humane Law of the Splintered Paddle.", "Kamehameha I"],
-  ["Elizabeth Blackburn", "Scientist", "Australia / US", "Oceania", 1948, 2026, "Nobel biologist discovering telomerase enzymes safeguarding chromosome ends."],
-  ["Howard Florey", "Scientist", "Australia", "Oceania", 1898, 1968, "Nobel pharmacologist leading the mass clinical development of penicillin."],
-  ["Patrick White", "Writer", "Australia", "Oceania", 1912, 1990, "Australian Nobel laureate crafting sweeping modernist epics."],
-  ["Katherine Mansfield", "Writer", "New Zealand", "Oceania", 1888, 1923, "Pioneering modernist short-story writer celebrated for delicate clarity."]
-];
-function slugify2(input) {
-  return input.toLowerCase().replace(/[’'`]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-}
-var CHRONOS_FIGURES = RAW_FIGURES.map(
-  ([name, role, civilization, region, birthYear, deathYear, summary, wikiTitle], idx) => ({
-    id: `fig-${idx + 1}-${slugify2(name)}`,
-    name,
-    role,
-    civilization,
-    region,
-    birthYear,
-    deathYear,
-    summary,
-    wikiTitle: wikiTitle ?? name
-  })
-);
-
 // server/services/localization.ts
 var GOOGLE_NEWS_LOCALES = {
   en: { hl: "en-US", gl: "US", ceid: "US:en", label: "Google News (EN)" },
@@ -10593,7 +9647,33 @@ var GOOGLE_NEWS_LOCALES = {
   sv: { hl: "sv", gl: "SE", ceid: "SE:sv", label: "Google Nyheter (SV)" },
   th: { hl: "th", gl: "TH", ceid: "TH:th", label: "Google News (TH)" },
   he: { hl: "he", gl: "IL", ceid: "IL:he", label: "\u05D7\u05D3\u05E9\u05D5\u05EA Google (HE)" },
-  ur: { hl: "ur", gl: "PK", ceid: "PK:ur", label: "Google News (UR)" }
+  ur: { hl: "ur", gl: "PK", ceid: "PK:ur", label: "Google News (UR)" },
+  bn: { hl: "bn", gl: "BD", ceid: "BD:bn", label: "Google News (BN)" },
+  pa: { hl: "pa", gl: "IN", ceid: "IN:pa", label: "Google News (PA)" },
+  ta: { hl: "ta", gl: "IN", ceid: "IN:ta", label: "Google News (TA)" },
+  te: { hl: "te", gl: "IN", ceid: "IN:te", label: "Google News (TE)" },
+  mr: { hl: "mr", gl: "IN", ceid: "IN:mr", label: "Google News (MR)" },
+  gu: { hl: "gu", gl: "IN", ceid: "IN:gu", label: "Google News (GU)" },
+  kn: { hl: "kn", gl: "IN", ceid: "IN:kn", label: "Google News (KN)" },
+  ml: { hl: "ml", gl: "IN", ceid: "IN:ml", label: "Google News (ML)" },
+  sw: { hl: "sw", gl: "KE", ceid: "KE:sw", label: "Google News (SW)" },
+  am: { hl: "am", gl: "ET", ceid: "ET:am", label: "Google News (AM)" },
+  yo: { hl: "yo", gl: "NG", ceid: "NG:yo", label: "Google News (YO)" },
+  ha: { hl: "ha", gl: "NG", ceid: "NG:ha", label: "Google News (HA)" },
+  af: { hl: "af", gl: "ZA", ceid: "ZA:af", label: "Google News (AF)" },
+  ms: { hl: "ms", gl: "MY", ceid: "MY:ms", label: "Google Berita (MS)" },
+  tl: { hl: "tl", gl: "PH", ceid: "PH:tl", label: "Google News (TL)" },
+  ro: { hl: "ro", gl: "RO", ceid: "RO:ro", label: "\u0218tiri Google (RO)" },
+  cs: { hl: "cs", gl: "CZ", ceid: "CZ:cs", label: "Zpr\xE1vy Google (CS)" },
+  hu: { hl: "hu", gl: "HU", ceid: "HU:hu", label: "Google H\xEDrek (HU)" },
+  sk: { hl: "sk", gl: "SK", ceid: "SK:sk", label: "Spr\xE1vy Google (SK)" },
+  bg: { hl: "bg", gl: "BG", ceid: "BG:bg", label: "Google \u041D\u043E\u0432\u0438\u043D\u0438 (BG)" },
+  sr: { hl: "sr", gl: "RS", ceid: "RS:sr", label: "Google \u0412\u0435\u0441\u0442\u0438 (SR)" },
+  hr: { hl: "hr", gl: "HR", ceid: "HR:hr", label: "Google Vijesti (HR)" },
+  da: { hl: "da", gl: "DK", ceid: "DK:da", label: "Google Nyheder (DA)" },
+  no: { hl: "no", gl: "NO", ceid: "NO:no", label: "Google Nyheter (NO)" },
+  fi: { hl: "fi", gl: "FI", ceid: "FI:fi", label: "Google Uutiset (FI)" },
+  ca: { hl: "ca", gl: "ES", ceid: "ES:ca", label: "Google Not\xEDcies (CA)" }
 };
 var WIKI_LANG_MAP = {
   en: "en",
@@ -10619,7 +9699,33 @@ var WIKI_LANG_MAP = {
   sv: "sv",
   th: "th",
   he: "he",
-  ur: "ur"
+  ur: "ur",
+  bn: "bn",
+  pa: "pa",
+  ta: "ta",
+  te: "te",
+  mr: "mr",
+  gu: "gu",
+  kn: "kn",
+  ml: "ml",
+  sw: "sw",
+  am: "am",
+  yo: "yo",
+  ha: "ha",
+  af: "af",
+  ms: "ms",
+  tl: "tl",
+  ro: "ro",
+  cs: "cs",
+  hu: "hu",
+  sk: "sk",
+  bg: "bg",
+  sr: "sr",
+  hr: "hr",
+  da: "da",
+  no: "no",
+  fi: "fi",
+  ca: "ca"
 };
 var WIKI_UA = process.env.WIKIDATA_USER_AGENT || "HeritageAR-GlobalAtlas/2.0 (https://heritagear.local)";
 var LABEL_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -10767,7 +9873,32 @@ async function getLocalizedWikiArticle(officialTitle, lang, qid) {
       return null;
     }
   };
-  let article = await fetchSummary(wikiLang, targetTitle);
+  let article = wikiLang === "en" ? await fetchSummary("en", targetTitle) : null;
+  if (!article && wikiLang !== "en" && targetTitle !== officialTitle) {
+    article = await fetchSummary(wikiLang, targetTitle);
+  }
+  if (!article && wikiLang !== "en") {
+    try {
+      const llUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=langlinks&redirects=1&titles=${encodeURIComponent(officialTitle)}&lllang=${encodeURIComponent(wikiLang)}&lllimit=1&format=json&origin=*`;
+      await assertSafeExternalUrl(llUrl);
+      const llRes = await fetch(llUrl, {
+        headers: { "User-Agent": WIKI_UA, Accept: "application/json" },
+        signal: AbortSignal.timeout(3500)
+      });
+      if (llRes.ok) {
+        const llJson = await llRes.json();
+        const pages = Object.values(llJson.query?.pages ?? {});
+        const mappedTitle = pages[0]?.langlinks?.[0]?.["*"];
+        if (mappedTitle) {
+          article = await fetchSummary(wikiLang, mappedTitle);
+        }
+      }
+    } catch {
+    }
+  }
+  if (!article && wikiLang !== "en") {
+    article = await fetchSummary(wikiLang, targetTitle);
+  }
   if (!article && wikiLang !== "en") {
     try {
       const searchUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(officialTitle)}&srlimit=1&format=json&origin=*`;
@@ -10793,12 +9924,263 @@ async function getLocalizedWikiArticle(officialTitle, lang, qid) {
   articleCache.set(cacheKey, { at: Date.now(), article });
   return article;
 }
+var BRAND_TOKEN = "\u27E6HAR_BRAND\u27E7";
+var BATCH_SEP = "\n\u27E6HAR_S\u27E7\n";
+var TR_CACHE_MAX = 15e3;
+var trCache = /* @__PURE__ */ new Map();
+var trCooldownUntil = /* @__PURE__ */ new Map();
+function protectBrand(text) {
+  return text.replace(/HeritageAR/g, BRAND_TOKEN);
+}
+function restoreBrand(text) {
+  return text.replace(/⟦HAR_BRAND⟧/g, "HeritageAR");
+}
+function trCoolingDown(provider) {
+  return Date.now() < (trCooldownUntil.get(provider) ?? 0);
+}
+function trMarkCooldown(provider, seconds = 60) {
+  trCooldownUntil.set(provider, Date.now() + seconds * 1e3);
+}
+function trCacheGet(lang, text) {
+  return trCache.get(`${lang}|${text}`);
+}
+function trCacheSet(lang, text, value) {
+  if (trCache.size >= TR_CACHE_MAX) {
+    const first = trCache.keys().next().value;
+    if (first !== void 0) trCache.delete(first);
+  }
+  trCache.set(`${lang}|${text}`, value);
+}
+async function translateViaGtx(texts, targetLang) {
+  const out = /* @__PURE__ */ new Map();
+  if (trCoolingDown("gtx") || texts.length === 0) return out;
+  const tl = targetLang === "zh" ? "zh-CN" : targetLang === "he" ? "iw" : targetLang;
+  const joined = texts.map(protectBrand).join(BATCH_SEP);
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(joined)}`;
+  try {
+    await assertSafeExternalUrl(url);
+    const res = await fetch(url, {
+      headers: { Accept: "application/json", "User-Agent": WIKI_UA },
+      signal: AbortSignal.timeout(4500)
+    });
+    if (res.status === 429 || res.status === 403) {
+      trMarkCooldown("gtx", 90);
+      return out;
+    }
+    if (!res.ok) return out;
+    const data = await res.json();
+    const translatedJoined = Array.isArray(data?.[0]) ? data[0].map((seg) => seg[0] ?? "").join("") : "";
+    const parts = translatedJoined.split(/\s*⟦HAR_S⟧\s*/);
+    if (parts.length === texts.length) {
+      texts.forEach((orig, i) => {
+        const val = restoreBrand(parts[i] ?? "").trim();
+        if (val) out.set(orig, val);
+      });
+    }
+  } catch {
+    trMarkCooldown("gtx", 30);
+  }
+  return out;
+}
+async function translateViaMyMemory(texts, targetLang) {
+  const out = /* @__PURE__ */ new Map();
+  if (trCoolingDown("mymemory") || texts.length === 0) return out;
+  const tl = targetLang === "zh" ? "zh-CN" : targetLang;
+  const subset = texts.slice(0, 6);
+  await Promise.allSettled(
+    subset.map(async (orig) => {
+      if (orig.length > 480) return;
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(protectBrand(orig))}&langpair=en|${encodeURIComponent(tl)}`;
+      try {
+        await assertSafeExternalUrl(url);
+        const res = await fetch(url, {
+          headers: { Accept: "application/json", "User-Agent": WIKI_UA },
+          signal: AbortSignal.timeout(4e3)
+        });
+        if (res.status === 403 || res.status === 429) {
+          trMarkCooldown("mymemory", 120);
+          return;
+        }
+        if (!res.ok) return;
+        const json = await res.json();
+        const val = restoreBrand(json.responseData?.translatedText ?? "").trim();
+        if (val && val.toUpperCase() !== "MYMEMORY WARNING") {
+          out.set(orig, val);
+        }
+      } catch {
+      }
+    })
+  );
+  return out;
+}
+async function translateViaPollinations(texts, targetLang) {
+  const out = /* @__PURE__ */ new Map();
+  if (trCoolingDown("pollinations") || texts.length === 0) return out;
+  const langNames = {
+    en: "English",
+    tr: "Turkish",
+    ar: "Arabic",
+    es: "Spanish",
+    fr: "French",
+    de: "German",
+    it: "Italian",
+    pt: "Portuguese",
+    ru: "Russian",
+    zh: "Simplified Chinese",
+    ja: "Japanese",
+    ko: "Korean",
+    hi: "Hindi",
+    fa: "Persian",
+    id: "Indonesian",
+    vi: "Vietnamese",
+    nl: "Dutch",
+    pl: "Polish",
+    uk: "Ukrainian",
+    el: "Greek",
+    sv: "Swedish",
+    th: "Thai",
+    he: "Hebrew",
+    ur: "Urdu",
+    bn: "Bengali",
+    pa: "Punjabi",
+    ta: "Tamil",
+    te: "Telugu",
+    mr: "Marathi",
+    gu: "Gujarati",
+    kn: "Kannada",
+    ml: "Malayalam",
+    sw: "Swahili",
+    am: "Amharic",
+    yo: "Yoruba",
+    ha: "Hausa",
+    af: "Afrikaans",
+    ms: "Malay",
+    tl: "Filipino",
+    ro: "Romanian",
+    cs: "Czech",
+    hu: "Hungarian",
+    sk: "Slovak",
+    bg: "Bulgarian",
+    sr: "Serbian",
+    hr: "Croatian",
+    da: "Danish",
+    no: "Norwegian",
+    fi: "Finnish",
+    ca: "Catalan"
+  };
+  const payload = texts.map(protectBrand);
+  const url = "https://text.pollinations.ai/openai";
+  try {
+    await assertSafeExternalUrl(url);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(7e3),
+      body: JSON.stringify({
+        model: "openai-fast",
+        temperature: 0,
+        messages: [
+          {
+            role: "system",
+            content: `You are a strict UI & museum essay translator. Translate every string in the user's JSON array into ${langNames[targetLang] ?? targetLang}. Keep tokens like ${BRAND_TOKEN} untouched. Return ONLY a valid JSON array of translated strings of identical length, with no markdown fences or commentary.`
+          },
+          { role: "user", content: JSON.stringify(payload) }
+        ]
+      })
+    });
+    if (res.status === 402 || res.status === 429) {
+      trMarkCooldown("pollinations", 60);
+      return out;
+    }
+    if (!res.ok) return out;
+    const json = await res.json();
+    const raw = (json.choices?.[0]?.message?.content ?? "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr) && arr.length === texts.length) {
+      texts.forEach((orig, i) => {
+        const item = arr[i];
+        if (typeof item === "string" && item.trim()) {
+          out.set(orig, restoreBrand(item).trim());
+        }
+      });
+    }
+  } catch {
+    trMarkCooldown("pollinations", 45);
+  }
+  return out;
+}
+async function translateTextsBatch(texts, targetLang) {
+  const translations = {};
+  if (process.env.NODE_ENV === "test" || targetLang === "en") {
+    for (const t of texts) translations[t] = t;
+    return { translations, missing: [] };
+  }
+  const unique = [...new Set(texts.map((t) => t.trim()).filter((t) => t.length > 0 && t.length <= 2e3))];
+  const missing = [];
+  for (const t of unique) {
+    if (t === "HeritageAR") {
+      translations[t] = "HeritageAR";
+      continue;
+    }
+    const cached = trCacheGet(targetLang, t);
+    if (cached) {
+      translations[t] = cached;
+    } else {
+      missing.push(t);
+    }
+  }
+  if (missing.length > 0) {
+    let remaining = [...missing];
+    for (let i = 0; i < remaining.length; i += 20) {
+      if (trCoolingDown("gtx")) break;
+      const chunk = remaining.slice(i, i + 20);
+      const got = await translateViaGtx(chunk, targetLang);
+      for (const [k, v] of got.entries()) {
+        translations[k] = v;
+        trCacheSet(targetLang, k, v);
+      }
+    }
+    remaining = missing.filter((m) => !translations[m]);
+    if (remaining.length > 0 && !trCoolingDown("mymemory")) {
+      const got = await translateViaMyMemory(remaining, targetLang);
+      for (const [k, v] of got.entries()) {
+        translations[k] = v;
+        trCacheSet(targetLang, k, v);
+      }
+      remaining = missing.filter((m) => !translations[m]);
+    }
+    if (remaining.length > 0 && !trCoolingDown("pollinations")) {
+      const got = await translateViaPollinations(remaining.slice(0, 25), targetLang);
+      for (const [k, v] of got.entries()) {
+        translations[k] = v;
+        trCacheSet(targetLang, k, v);
+      }
+      remaining = missing.filter((m) => !translations[m]);
+    }
+    return { translations, missing: remaining };
+  }
+  return { translations, missing: [] };
+}
 
 // server/services/chronosService.ts
+function dedupeThumbnails(items, usedUrls = /* @__PURE__ */ new Set()) {
+  return items.map((item) => {
+    const raw = item.thumbnailUrl?.trim();
+    if (!raw) return item;
+    if (usedUrls.has(raw)) {
+      return { ...item, thumbnailUrl: null };
+    }
+    usedUrls.add(raw);
+    return item;
+  });
+}
 var wikiCache = /* @__PURE__ */ new Map();
 var wikiSearchCache = /* @__PURE__ */ new Map();
+var wikiThumbCache = /* @__PURE__ */ new Map();
 var WIKI_TTL_MS = 30 * 60 * 1e3;
+var WIKI_THUMB_TTL_MS = 60 * 60 * 1e3;
 var WIKI_CACHE_MAX = 1e3;
+var WIKI_THUMB_CACHE_MAX = 6e3;
 var newsCacheByLang = /* @__PURE__ */ new Map();
 var NEWS_TTL_MS = 10 * 60 * 1e3;
 function foldText(s) {
@@ -11090,8 +10472,84 @@ async function searchWikiLive(query, lang = "tr", limit = 8) {
       }
     }
   }
+  const enTitles = items.filter((i) => i.lang === "en").map((i) => i.title);
+  const localTitles = items.filter((i) => i.lang !== "en").map((i) => i.title);
+  const [enThumbs, localThumbs] = await Promise.all([
+    resolveWikiThumbnailsBatch(enTitles, "en"),
+    resolveWikiThumbnailsBatch(localTitles, wikiLang)
+  ]);
+  items = dedupeThumbnails(
+    items.map((h) => ({
+      ...h,
+      thumbnailUrl: (h.lang === "en" ? enThumbs.get(h.title) : localThumbs.get(h.title)) ?? null
+    }))
+  );
   setBoundedCache(wikiSearchCache, cacheKey, { at: Date.now(), items });
   return items;
+}
+async function resolveWikiThumbnailsBatch(titles, lang = "en") {
+  const result = /* @__PURE__ */ new Map();
+  const cleanList = [...new Set(titles.map((t) => t.trim()).filter((t) => t.length >= 2))];
+  if (cleanList.length === 0) return result;
+  const wikiLang = getWikiLang(lang);
+  const now = Date.now();
+  const missing = [];
+  for (const t of cleanList) {
+    const key = `${wikiLang}:${t.toLowerCase()}`;
+    const hit = wikiThumbCache.get(key);
+    if (hit && now - hit.at < WIKI_THUMB_TTL_MS) {
+      if (hit.url) result.set(t, hit.url);
+    } else {
+      missing.push(t);
+    }
+  }
+  if (missing.length === 0 || process.env.NODE_ENV === "test") {
+    return result;
+  }
+  const chunks = [];
+  for (let i = 0; i < missing.length; i += 45) {
+    chunks.push(missing.slice(i, i + 45));
+  }
+  await Promise.allSettled(
+    chunks.map(async (chunk) => {
+      try {
+        const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&prop=pageimages&piprop=thumbnail&pithumbsize=480&pilicense=any&redirects=1&format=json&origin=*&titles=${encodeURIComponent(chunk.join("|"))}`;
+        const res = await fetch(url, {
+          headers: { "User-Agent": WIKI_UA2, Accept: "application/json" },
+          signal: AbortSignal.timeout(2200)
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const normMap = /* @__PURE__ */ new Map();
+        for (const n of json.query?.normalized ?? []) normMap.set(n.from, n.to);
+        const redirMap = /* @__PURE__ */ new Map();
+        for (const r of json.query?.redirects ?? []) redirMap.set(r.from, r.to);
+        const titleToThumb = /* @__PURE__ */ new Map();
+        for (const page of Object.values(json.query?.pages ?? {})) {
+          if (page.title && page.thumbnail?.source) {
+            titleToThumb.set(page.title, page.thumbnail.source);
+          }
+        }
+        for (const orig of chunk) {
+          let cur = normMap.get(orig) ?? orig;
+          for (let step = 0; step < 3; step += 1) {
+            const next = redirMap.get(cur);
+            if (!next) break;
+            cur = next;
+          }
+          const src = titleToThumb.get(cur) ?? titleToThumb.get(orig) ?? null;
+          if (wikiThumbCache.size >= WIKI_THUMB_CACHE_MAX) {
+            const oldest = wikiThumbCache.keys().next().value;
+            if (oldest !== void 0) wikiThumbCache.delete(oldest);
+          }
+          wikiThumbCache.set(`${wikiLang}:${orig.toLowerCase()}`, { at: Date.now(), url: src });
+          if (src) result.set(orig, src);
+        }
+      } catch {
+      }
+    })
+  );
+  return result;
 }
 async function fetchChronosWikiSummary(title, lang = "tr") {
   const cleanTitle = title.trim();
@@ -11153,25 +10611,165 @@ async function runPrimeResearch(rawQuery, lang, store) {
     return store.getLocationSummary(loc, lang);
   });
   const cameras = store.getPublicCameras().filter((c) => foldText(`${c.name} ${c.publisher} ${c.category}`).includes(qFold)).slice(0, 12);
-  const [wikiPrimary, wikiRelated] = await Promise.all([
+  const figTitles = figRes.items.map((f) => f.wikiTitle || f.name);
+  const civTitles = civRes.items.map((c) => c.wikiTitle || c.name);
+  const monumentThumbPairs = monuments.filter((m) => !m.thumbnailUrl).map((m) => {
+    const loc = store.locations.get(m.id);
+    const wikiPart = loc?.wikipediaUrl?.split("/wiki/")[1];
+    const title = wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, " ") : m.officialName;
+    return { id: m.id, title };
+  });
+  const [wikiPrimary, wikiRelated, batchThumbs] = await Promise.all([
     fetchChronosWikiSummary(q, lang),
-    searchWikiLive(q, lang, 10)
+    searchWikiLive(q, lang, 10),
+    resolveWikiThumbnailsBatch(
+      [...figTitles, ...civTitles, ...monumentThumbPairs.map((p) => p.title)],
+      "en"
+    )
   ]);
+  const usedUrls = /* @__PURE__ */ new Set();
+  if (wikiPrimary?.thumbnailUrl) {
+    usedUrls.add(wikiPrimary.thumbnailUrl.trim());
+  }
+  const enrichedFigures = dedupeThumbnails(
+    figRes.items.map((f) => ({
+      ...f,
+      thumbnailUrl: f.thumbnailUrl ?? batchThumbs.get((f.wikiTitle || f.name).trim()) ?? null
+    })),
+    usedUrls
+  );
+  const enrichedCivs = dedupeThumbnails(
+    civRes.items.map((c) => ({
+      ...c,
+      thumbnailUrl: c.thumbnailUrl ?? batchThumbs.get((c.wikiTitle || c.name).trim()) ?? null
+    })),
+    usedUrls
+  );
+  const enrichedMonuments = dedupeThumbnails(
+    monuments.map((m) => {
+      if (m.thumbnailUrl) return m;
+      const pair = monumentThumbPairs.find((p) => p.id === m.id);
+      const resolved = pair ? batchThumbs.get(pair.title.trim()) ?? null : null;
+      if (resolved) {
+        const loc = store.locations.get(m.id);
+        if (loc) loc.thumbnailUrl = resolved;
+      }
+      return { ...m, thumbnailUrl: resolved };
+    }),
+    usedUrls
+  );
+  const dedupedRelated = dedupeThumbnails(wikiRelated, usedUrls);
+  const dedupedCameras = dedupeThumbnails(cameras, usedUrls);
   return {
     query: q,
     lang,
     tookMs: Date.now() - started,
     wikiPrimary,
-    wikiRelated,
-    figures: figRes.items,
+    wikiRelated: dedupedRelated,
+    figures: enrichedFigures,
     figuresTotal: figRes.total,
-    civilizations: civRes.items,
+    civilizations: enrichedCivs,
     civilizationsTotal: civRes.total,
-    monuments,
+    monuments: enrichedMonuments,
     districts: cityRes.items,
     districtsTotal: cityRes.total,
-    cameras
+    cameras: dedupedCameras
   };
+}
+var HUB_CATEGORY_TITLES = {
+  "/categories": "Cabinet of curiosities",
+  "/learn": "University of Bologna",
+  "/games": "Royal Game of Ur",
+  "/studio": "Vitruvian Man",
+  "/passport": "World Heritage Site",
+  "/voyages": "Marco Polo",
+  "/curate": "Louvre",
+  "/soundscape": "Ancient Theatre of Epidaurus",
+  "/chronicle": "Gutenberg Bible",
+  "/websites": "Plantin-Moretus Museum",
+  "/figures": "Bust of Nefertiti",
+  "/civilizations": "Persepolis",
+  "/provinces": "Carta marina",
+  "/scan": "Topographic map",
+  "/eras": "Astrolabe",
+  "/#collection": "Rosetta Stone",
+  "/cameras": "Camera obscura",
+  "/map": "Fra Mauro map",
+  "/timeline": "Antikythera mechanism",
+  "/solar-system": "Armillary sphere",
+  "/monitor": "Printing press",
+  "/quests": "Compass"
+};
+var HUB_TOPIC_TITLES = {
+  architecture: "Fallingwater",
+  battles: "Battle of Thermopylae",
+  inventions: "Steam engine",
+  mythology: "Pythia",
+  capitals: "Samarkand",
+  unesco: "Pompeii",
+  "trade-routes": "Silk Road",
+  philosophy: "The School of Athens",
+  "art-movements": "The Starry Night",
+  archaeology: "Tutankhamun"
+};
+var hubThumbsCache = null;
+async function resolveHubThumbnails() {
+  if (hubThumbsCache && Date.now() - hubThumbsCache.at < WIKI_THUMB_TTL_MS) {
+    return hubThumbsCache;
+  }
+  const allTitles = [
+    ...Object.values(HUB_CATEGORY_TITLES),
+    ...Object.values(HUB_TOPIC_TITLES)
+  ];
+  const thumbMap = await resolveWikiThumbnailsBatch(allTitles, "en");
+  const used = /* @__PURE__ */ new Set();
+  const claimUnique = (title) => {
+    const raw = thumbMap.get(title)?.trim() ?? null;
+    if (!raw || used.has(raw)) return null;
+    used.add(raw);
+    return raw;
+  };
+  const categoryThumbs = {};
+  for (const [route, title] of Object.entries(HUB_CATEGORY_TITLES)) {
+    categoryThumbs[route] = claimUnique(title);
+  }
+  const topicThumbs = {};
+  for (const [slug, title] of Object.entries(HUB_TOPIC_TITLES)) {
+    topicThumbs[slug] = claimUnique(title);
+  }
+  const moduleRoutes = [
+    "/learn",
+    "/games",
+    "/studio",
+    "/passport",
+    "/voyages",
+    "/curate",
+    "/soundscape",
+    "/chronicle",
+    "/websites",
+    "/categories",
+    "/figures",
+    "/civilizations",
+    "/provinces",
+    "/eras",
+    "/timeline",
+    "/solar-system",
+    "/monitor"
+  ];
+  const moduleThumbs = {};
+  for (const route of moduleRoutes) {
+    moduleThumbs[route] = categoryThumbs[route] ?? null;
+  }
+  const entry = {
+    at: Date.now(),
+    moduleThumbs,
+    categoryThumbs,
+    topicThumbs
+  };
+  if (process.env.NODE_ENV !== "test") {
+    hubThumbsCache = entry;
+  }
+  return entry;
 }
 function decodeXmlEntities(raw) {
   return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
@@ -11200,6 +10798,23 @@ var RSS_FEEDS = [
   { source: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml" },
   { source: "DW World", url: "https://rss.dw.com/xml/rss-en-world" }
 ];
+function extractRssImage(block) {
+  const patterns = [
+    /<media:thumbnail[^>]+url=["']([^"']+)["']/i,
+    /<media:content[^>]+url=["']([^"']+)["']/i,
+    /<enclosure[^>]+url=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i,
+    /<img[^>]+src=["']([^"']+)["']/i
+  ];
+  for (const re of patterns) {
+    const m = block.match(re);
+    if (!m) continue;
+    const raw = m[1].replace(/&amp;/g, "&").trim();
+    if (!/^https:\/\//i.test(raw)) continue;
+    if (/bbc_news_120x60|logo|placeholder|1x1|pixel/i.test(raw)) continue;
+    return raw;
+  }
+  return null;
+}
 function parseRssItems(xml, defaultSource) {
   const items = [];
   const blocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
@@ -11218,6 +10833,7 @@ function parseRssItems(xml, defaultSource) {
     const rawSummary = descMatch ? decodeXmlEntities(descMatch[1]).slice(0, 260) : "";
     const summary = rawSummary === rawTitle ? "" : rawSummary;
     const publishedAt = dateMatch ? decodeXmlEntities(dateMatch[1]) : (/* @__PURE__ */ new Date()).toISOString();
+    const thumbnailUrl = extractRssImage(b);
     items.push({
       id: `${source.toLowerCase().replace(/\s+/g, "-")}-${i}-${title.slice(0, 12).replace(/\W/g, "")}`,
       title,
@@ -11225,7 +10841,8 @@ function parseRssItems(xml, defaultSource) {
       source,
       region: classifyRegion2(`${title} ${summary}`),
       publishedAt,
-      summary
+      summary,
+      thumbnailUrl
     });
   }
   return items;
@@ -11254,7 +10871,7 @@ async function fetchWorldMonitorNews(params) {
       for (const s of settled) {
         if (s.status === "fulfilled") combined2.push(...s.value);
       }
-      return combined2;
+      return dedupeThumbnails(combined2);
     };
     let combined = await fetchFeedList(feeds);
     let activeSources = feeds.map((f) => f.source);
@@ -11282,6 +10899,2539 @@ async function fetchWorldMonitorNews(params) {
   };
 }
 
+// server/services/assistant.ts
+var STOP_WORDS = /* @__PURE__ */ new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "about",
+  "what",
+  "when",
+  "where",
+  "who",
+  "why",
+  "how",
+  "was",
+  "were",
+  "are",
+  "is",
+  "in",
+  "on",
+  "at",
+  "of",
+  "to",
+  "from",
+  "tell",
+  "me",
+  "this",
+  "that",
+  "does",
+  "did",
+  "can",
+  "has",
+  "have",
+  "which",
+  "many",
+  "today",
+  "latest",
+  "news",
+  "recent",
+  "current",
+  "now",
+  "currently",
+  "explain",
+  "compare",
+  "history",
+  "nedir",
+  "ne",
+  "zaman",
+  "nerede",
+  "kim",
+  "nasil",
+  "nas\u0131l",
+  "ve",
+  "ile",
+  "bir",
+  "bu",
+  "hakkinda"
+]);
+var ALLOWED_AI_HOSTS = /* @__PURE__ */ new Set([
+  "text.pollinations.ai",
+  "router.huggingface.co",
+  "api.duckduckgo.com"
+]);
+var POLLINATIONS_ENDPOINT = "https://text.pollinations.ai/openai";
+var HF_ROUTER_ENDPOINT = "https://router.huggingface.co/v1/chat/completions";
+var HF_MODEL_MAP = {
+  "hf-qwen": "Qwen/Qwen2.5-72B-Instruct",
+  "hf-llama": "meta-llama/Llama-3.3-70B-Instruct"
+};
+var POLLINATIONS_MODEL_ALLOWLIST = /* @__PURE__ */ new Set([
+  "openai-fast",
+  "gpt-oss-20b",
+  "gpt-oss",
+  "ovh-reasoning",
+  "mistral"
+]);
+var RESPONSE_CACHE_TTL_MS = 1e3 * 60 * 20;
+var RESPONSE_CACHE_MAX = 250;
+var responseCache = /* @__PURE__ */ new Map();
+var providerCooldownUntil = /* @__PURE__ */ new Map();
+function cacheKeyFor(question, lang, webSearch, locationId) {
+  const normQ = normalizeTurkish(question).replace(/[^a-z0-9]+/g, " ").trim();
+  return `${lang}|${webSearch ? 1 : 0}|${locationId ?? ""}|${normQ}`;
+}
+function getCachedAnswer(key) {
+  const entry = responseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > RESPONSE_CACHE_TTL_MS) {
+    responseCache.delete(key);
+    return null;
+  }
+  return entry.answer;
+}
+function setCachedAnswer(key, answer) {
+  if (responseCache.size >= RESPONSE_CACHE_MAX) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey) responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, { answer, at: Date.now() });
+}
+function isCoolingDown(provider) {
+  const until = providerCooldownUntil.get(provider) ?? 0;
+  return Date.now() < until;
+}
+function markCooldown(provider, seconds = 45) {
+  providerCooldownUntil.set(provider, Date.now() + Math.max(10, Math.min(180, seconds)) * 1e3);
+}
+function listAvailableAiModels() {
+  const hasHfToken = Boolean(process.env.HF_TOKEN?.trim());
+  return [
+    {
+      id: "auto",
+      label: "Auto (Free AI + Live Web)",
+      provider: hasHfToken ? "hf-router / pollinations" : "pollinations",
+      tier: "keyless",
+      available: true,
+      description: "Automatically picks the fastest live model grounded in web & atlas sources."
+    },
+    {
+      id: "openai-fast",
+      label: "OpenAI Fast (Keyless)",
+      provider: "pollinations",
+      tier: "keyless",
+      available: true,
+      description: "Low-latency free chat model with zero API key required."
+    },
+    {
+      id: "gpt-oss-20b",
+      label: "GPT-OSS 20B (Keyless)",
+      provider: "pollinations",
+      tier: "keyless",
+      available: true,
+      description: "Open-weight reasoning and historical synthesis model."
+    },
+    {
+      id: "gpt-oss",
+      label: "GPT-OSS (Keyless)",
+      provider: "pollinations",
+      tier: "keyless",
+      available: true,
+      description: "Balanced open-weight assistant for deeper essays and comparisons."
+    },
+    {
+      id: "ovh-reasoning",
+      label: "OVH Reasoning (Keyless)",
+      provider: "pollinations",
+      tier: "keyless",
+      available: true,
+      description: "Step-by-step analytical model for timelines and architecture questions."
+    },
+    {
+      id: "hf-qwen",
+      label: hasHfToken ? "Qwen 2.5 72B (HF Router)" : "Qwen 2.5 72B (HF Token optional)",
+      provider: "huggingface",
+      tier: "hf-router",
+      available: hasHfToken,
+      description: hasHfToken ? "Direct Hugging Face Inference Router endpoint enabled on server." : "Uses server HF_TOKEN when configured; falls back automatically to free models."
+    },
+    {
+      id: "hf-llama",
+      label: hasHfToken ? "Llama 3.3 70B (HF Router)" : "Llama 3.3 70B (HF Token optional)",
+      provider: "huggingface",
+      tier: "hf-router",
+      available: hasHfToken,
+      description: hasHfToken ? "Direct Hugging Face Inference Router endpoint enabled on server." : "Uses server HF_TOKEN when configured; falls back automatically to free models."
+    },
+    {
+      id: "extractive",
+      label: "Verified Atlas Only (Offline)",
+      provider: "local",
+      tier: "local",
+      available: true,
+      description: "Strictly extracts passages from local HeritageAR records with zero network calls."
+    }
+  ];
+}
+function detectLanguage(question, explicit) {
+  if (explicit) return explicit;
+  if (/[\u0590-\u05FF]/.test(question)) return "he";
+  if (/[\u0600-\u06FF]/.test(question)) {
+    if (/[پچژگک]/.test(question)) return "fa";
+    if (/[ٹڈڑںےھ]/.test(question)) return "ur";
+    return "ar";
+  }
+  if (/[\u0900-\u097F]/.test(question)) return "hi";
+  if (/[\u0E00-\u0E7F]/.test(question)) return "th";
+  if (/[\u3040-\u30FF]/.test(question)) return "ja";
+  if (/[\uAC00-\uD7AF]/.test(question)) return "ko";
+  if (/[\u4E00-\u9FFF]/.test(question)) return "zh";
+  if (/[\u0370-\u03FF]/.test(question)) return "el";
+  if (/[\u0400-\u04FF]/.test(question)) {
+    if (/[іїєґІЇЄҐ]/.test(question)) return "uk";
+    return "ru";
+  }
+  if (/[ğüşöçıİĞÜŞÖÇ]|\b(nedir|nerede|zaman|cami|kale|saray|tarih|nasıl|bugün|güncel)\b/i.test(question)) {
+    return "tr";
+  }
+  return "en";
+}
+function sanitizeHttpUrl(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function stripHtmlTags2(raw) {
+  return raw.replace(/<[^>]*>/g, " ").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+}
+function buildSearchKeywords(question) {
+  return normalizeTurkish(question).split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP_WORDS.has(w)).slice(0, 6);
+}
+function findNamedLocations(question, store) {
+  const tokens = buildSearchKeywords(question);
+  const candidateQueries = [question];
+  for (let len = Math.min(4, tokens.length); len >= 1; len -= 1) {
+    for (let i = 0; i <= tokens.length - len; i += 1) {
+      candidateQueries.push(tokens.slice(i, i + len).join(" "));
+    }
+  }
+  const scoreMap = /* @__PURE__ */ new Map();
+  for (const q of candidateQueries.slice(0, 18)) {
+    const res = store.searchLocations(q);
+    for (const item of res.results.slice(0, 5)) {
+      const prev = scoreMap.get(item.id) ?? 0;
+      if (item.score > prev) scoreMap.set(item.id, item.score);
+    }
+  }
+  const ranked = [...scoreMap.entries()].sort((a, b) => b[1] - a[1]).map(([id, score]) => ({ loc: store.locations.get(id), score })).filter((x) => Boolean(x.loc) && !x.loc.quarantine && x.score >= 58);
+  const best = ranked[0]?.loc ?? null;
+  const suggestions = ranked.slice(0, 3).map((r) => ({
+    id: r.loc.id,
+    slug: r.loc.slug,
+    name: r.loc.officialName
+  }));
+  return { best, suggestions };
+}
+function extractPassages(loc, store, lang) {
+  const trans = loc.translations[lang] ?? loc.translations.en;
+  const passages = [
+    {
+      text: `${trans.name} (${loc.constructionDateText}, ${loc.city}): ${trans.description}`,
+      sourceIds: loc.claims.map((c) => c.sourceId),
+      label: "Overview"
+    },
+    {
+      text: `Historical significance: ${trans.historicalSignificance}`,
+      sourceIds: loc.claims.map((c) => c.sourceId),
+      label: "Significance"
+    },
+    {
+      text: `Present condition: ${loc.currentCondition}. Visitor note: ${loc.presentInfo.visitorInfo}`,
+      sourceIds: [],
+      label: "Present status"
+    }
+  ];
+  for (const ev of loc.events) {
+    passages.push({
+      text: `${ev.title} (${ev.startYear ?? "?"}${ev.endYear && ev.endYear !== ev.startYear ? `\u2013${ev.endYear}` : ""}): ${ev.description} [verification: ${ev.verificationStatus}]`,
+      sourceIds: [ev.sourceId],
+      label: "Timeline"
+    });
+  }
+  for (const cl of loc.claims) {
+    if (cl.verificationStatus === "REJECTED") continue;
+    passages.push({
+      text: `${cl.text} [verification: ${cl.verificationStatus}]`,
+      sourceIds: [cl.sourceId],
+      label: "Claim"
+    });
+  }
+  const allCitations = [];
+  const seenUrls = /* @__PURE__ */ new Set();
+  const addSource = (id) => {
+    const s = store.sources.get(id);
+    if (!s || seenUrls.has(s.id)) return;
+    seenUrls.add(s.id);
+    allCitations.push({
+      label: s.title,
+      url: sanitizeHttpUrl(s.url),
+      sourceName: s.publisher,
+      kind: "atlas"
+    });
+  };
+  for (const p of passages) p.sourceIds.forEach(addSource);
+  if (allCitations.length === 0 && loc.wikipediaUrl) {
+    allCitations.push({
+      label: loc.officialName,
+      url: sanitizeHttpUrl(loc.wikipediaUrl),
+      sourceName: "Wikipedia",
+      kind: "web"
+    });
+  }
+  return { passages, allCitations };
+}
+function getSafeWikiHost(lang) {
+  const safeCode = /^[a-z]{2,3}$/.test(lang) ? lang : "en";
+  return `${safeCode}.wikipedia.org`;
+}
+async function fetchWikiContext(query, lang) {
+  const cleanQuery = query.trim().slice(0, 140);
+  if (cleanQuery.length < 2) return [];
+  const host = getSafeWikiHost(lang);
+  const tryHosts = host === "en.wikipedia.org" ? [host] : [host, "en.wikipedia.org"];
+  const snippets = [];
+  for (const h of tryHosts) {
+    if (snippets.length >= 3) break;
+    try {
+      const searchUrl = `https://${h}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&srlimit=3&utf8=1&format=json`;
+      await assertSafeExternalUrl(searchUrl);
+      const res = await fetch(searchUrl, {
+        headers: { "User-Agent": "HeritageAR-Atlas/2.0 (Educational History Platform)" },
+        signal: AbortSignal.timeout(4500)
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const hits = data.query?.search ?? [];
+      for (const hit of hits.slice(0, 2)) {
+        const title = hit.title?.trim();
+        if (!title) continue;
+        let text = stripHtmlTags2(hit.snippet ?? "");
+        const pageUrl = `https://${h}/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`;
+        if (snippets.length === 0) {
+          try {
+            const sumUrl = `https://${h}/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, "_"))}`;
+            await assertSafeExternalUrl(sumUrl);
+            const sRes = await fetch(sumUrl, {
+              headers: { "User-Agent": "HeritageAR-Atlas/2.0 (Educational History Platform)" },
+              signal: AbortSignal.timeout(3500)
+            });
+            if (sRes.ok) {
+              const sData = await sRes.json();
+              if (sData.extract && sData.extract.length > text.length) {
+                text = sData.extract.slice(0, 520);
+              }
+            }
+          } catch {
+          }
+        }
+        if (text) {
+          snippets.push({
+            tag: `W${snippets.length + 1}`,
+            label: title,
+            text,
+            url: sanitizeHttpUrl(pageUrl),
+            sourceName: h === "en.wikipedia.org" ? "Wikipedia (EN)" : `Wikipedia (${lang.toUpperCase()})`,
+            kind: "web"
+          });
+        }
+      }
+    } catch {
+    }
+  }
+  return snippets;
+}
+async function fetchDuckDuckGoContext(query) {
+  const cleanQuery = query.trim().slice(0, 120);
+  if (cleanQuery.length < 2) return [];
+  const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`;
+  const parsed = await assertSafeExternalUrl(url);
+  if (!ALLOWED_AI_HOSTS.has(parsed.hostname)) return [];
+  try {
+    const res = await fetch(parsed.toString(), {
+      headers: { "User-Agent": "HeritageAR-Atlas/2.0" },
+      signal: AbortSignal.timeout(4e3)
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const out = [];
+    if (data.AbstractText && data.AbstractText.length > 20) {
+      out.push({
+        tag: "D1",
+        label: data.Heading || cleanQuery,
+        text: data.AbstractText.slice(0, 480),
+        url: sanitizeHttpUrl(data.AbstractURL),
+        sourceName: data.AbstractSource || "DuckDuckGo Instant Answer",
+        kind: "web"
+      });
+    } else if (Array.isArray(data.RelatedTopics)) {
+      const first = data.RelatedTopics.find((rt) => typeof rt.Text === "string" && rt.Text.length > 25);
+      if (first?.Text) {
+        out.push({
+          tag: "D1",
+          label: cleanQuery,
+          text: first.Text.slice(0, 320),
+          url: sanitizeHttpUrl(first.FirstURL),
+          sourceName: "DuckDuckGo",
+          kind: "web"
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function fetchLiveNewsContext(question, lang) {
+  try {
+    const keywords = buildSearchKeywords(question);
+    const isCurrentQuery = /\b(news|today|latest|recent|current|2025|2026|now|update|happening|bugün|güncel|haber|son|yeni)\b/i.test(question);
+    const feed = await fetchWorldMonitorNews({ lang });
+    if (!feed.items.length) return [];
+    const matched = keywords.length ? feed.items.filter((item) => {
+      const hay = normalizeTurkish(`${item.title} ${item.summary}`);
+      return keywords.some((kw) => hay.includes(kw));
+    }) : [];
+    const pick = matched.length > 0 ? matched.slice(0, 3) : isCurrentQuery ? feed.items.slice(0, 3) : [];
+    return pick.map((item, idx) => ({
+      tag: `N${idx + 1}`,
+      label: item.title,
+      text: `${item.title} (${item.source}, ${item.publishedAt || "recent"}): ${item.summary}`.slice(0, 340),
+      url: sanitizeHttpUrl(item.link),
+      sourceName: item.source,
+      kind: "news"
+    }));
+  } catch {
+    return [];
+  }
+}
+async function fetchLiveWebContext(question, lang) {
+  const keywords = buildSearchKeywords(question);
+  const compactQuery = keywords.length > 0 ? keywords.join(" ") : question.trim().slice(0, 80);
+  const searchQueries = [compactQuery];
+  const [wiki, ddg, news] = await Promise.all([
+    fetchWikiContext(compactQuery, lang),
+    fetchDuckDuckGoContext(compactQuery),
+    fetchLiveNewsContext(question, lang)
+  ]);
+  const seenUrls = /* @__PURE__ */ new Set();
+  const combined = [];
+  for (const s of [...wiki, ...ddg, ...news]) {
+    if (s.url && seenUrls.has(s.url)) continue;
+    if (s.url) seenUrls.add(s.url);
+    combined.push(s);
+  }
+  return { snippets: combined.slice(0, 6), searchQueries };
+}
+function buildFollowUpPrompts(question, loc, lang) {
+  const topic = loc?.officialName ?? question.trim().slice(0, 40);
+  if (lang === "tr") {
+    return [
+      `${topic} hakk\u0131nda \u015Fa\u015F\u0131rt\u0131c\u0131 bir mimari detay anlat`,
+      `${topic} g\xFCn\xFCm\xFCzde nas\u0131l korunuyor ve son geli\u015Fmeler neler?`,
+      `Beni ${topic} ile ilgili 3 soruluk mini teste tabi tut`
+    ];
+  }
+  return [
+    `Share a surprising architectural fact about ${topic}`,
+    `What is the latest status or recent news about ${topic}?`,
+    `Quiz me with 3 fun questions about ${topic}`
+  ];
+}
+function buildExtractiveAnswer(loc, question, lang, store, webSnippets, searchQueries, groundedDate, extraUncertainty, suggestions = []) {
+  if (loc) {
+    const { passages, allCitations } = extractPassages(loc, store, lang);
+    const keywords = buildSearchKeywords(question);
+    const scored = passages.map((p, idx) => {
+      const hay = normalizeTurkish(p.text);
+      let hits = 0;
+      for (const kw of keywords) {
+        if (hay.includes(kw)) hits += 1;
+      }
+      return { p, score: hits * 10 - idx * 0.1 };
+    }).sort((a, b) => b.score - a.score);
+    const selected = scored.some((s) => s.score > 0) ? scored.slice(0, 3).map((s) => s.p) : passages.slice(0, 2);
+    const locDisplayName = loc.translations[lang]?.name ?? loc.officialName;
+    const header = lang === "tr" ? `Kay\u0131tl\u0131 HeritageAR kaynaklar\u0131na g\xF6re (${locDisplayName}):` : `From verified HeritageAR records (${locDisplayName}):`;
+    const citedIds = new Set(selected.flatMap((s) => s.sourceIds));
+    let citations = [...citedIds].map((id) => store.sources.get(id)).filter((s) => Boolean(s)).map((s) => ({
+      label: s.title,
+      url: sanitizeHttpUrl(s.url),
+      sourceName: s.publisher,
+      kind: "atlas"
+    }));
+    if (citations.length === 0) citations = allCitations.slice(0, 3);
+    const webSections = [];
+    for (const ws of webSnippets.slice(0, 2)) {
+      webSections.push(`[${ws.tag}] ${ws.label}: ${ws.text}`);
+      citations.push({
+        label: ws.label,
+        url: ws.url,
+        sourceName: ws.sourceName,
+        kind: ws.kind
+      });
+    }
+    const uncertainties = [];
+    if (loc.verificationStatus !== "VERIFIED") {
+      uncertainties.push(
+        `Location record is marked ${loc.verificationStatus} (${loc.confidence} confidence). Verify key dates against cited references.`
+      );
+    }
+    if (extraUncertainty) uncertainties.push(extraUncertainty);
+    const bodyParts = [
+      header,
+      ...selected.map((s) => `${s.label}: ${s.text}`),
+      ...webSections.length > 0 ? ["Live web context:", ...webSections] : [],
+      lang === "tr" ? "Not: Bu yan\u0131t do\u011Frudan do\u011Frulanm\u0131\u015F ar\u015Fiv kay\u0131tlar\u0131ndan derlenmi\u015Ftir." : "Assembled directly from database records (extractive fallback mode, no external model called)."
+    ];
+    return {
+      answer: bodyParts.join("\n\n"),
+      mode: "extractive_fallback",
+      provider: null,
+      modelUsed: "extractive",
+      webSourcesUsed: webSnippets.length,
+      searchQueries,
+      groundedDate,
+      followUpPrompts: buildFollowUpPrompts(question, loc, lang),
+      locationId: loc.id,
+      locationName: loc.officialName,
+      citations,
+      uncertainties,
+      suggestions,
+      language: lang
+    };
+  }
+  if (webSnippets.length > 0) {
+    const citations = webSnippets.map((ws) => ({
+      label: ws.label,
+      url: ws.url,
+      sourceName: ws.sourceName,
+      kind: ws.kind
+    }));
+    const header = lang === "tr" ? `Canl\u0131 web ve ansiklopedi kaynaklar\u0131ndan derlenen g\xFCncel \xF6zet (${groundedDate}):` : `Grounded summary from live web & encyclopedia sources (${groundedDate}):`;
+    return {
+      answer: [
+        header,
+        ...webSnippets.slice(0, 3).map((ws) => `${ws.label} (${ws.sourceName}): ${ws.text}`),
+        extraUncertainty || (lang === "tr" ? "Not: Haric\xEE yapay zek\xE2 modeli ge\xE7ici olarak yan\u0131t veremedi\u011Fi i\xE7in canl\u0131 web \xF6zetleri birle\u015Ftirildi." : "External chat model was briefly unavailable; assembled directly from live web search results.")
+      ].join("\n\n"),
+      mode: "extractive_fallback",
+      provider: "web-search",
+      modelUsed: "web-extractive",
+      webSourcesUsed: webSnippets.length,
+      searchQueries,
+      groundedDate,
+      followUpPrompts: buildFollowUpPrompts(question, null, lang),
+      locationId: null,
+      locationName: null,
+      citations,
+      uncertainties: extraUncertainty ? [extraUncertainty] : [],
+      suggestions,
+      language: lang
+    };
+  }
+  return {
+    answer: lang === "tr" ? "Bu soru i\xE7in e\u015Fle\u015Fen bir tarih\xEE kay\u0131t veya canl\u0131 web \xF6zeti bulunamad\u0131. Bir an\u0131t ad\u0131 yazarak (\xF6r. Ayasofya, Galata Kulesi, Kolezyum) tekrar deneyin." : "No matching historical location or live web snippet was found for this question. Try naming a site, figure, era, or topic directly (e.g., Hagia Sophia, Petra, or Leonardo da Vinci).",
+    mode: "extractive_fallback",
+    provider: null,
+    modelUsed: "extractive",
+    webSourcesUsed: 0,
+    searchQueries,
+    groundedDate,
+    followUpPrompts: buildFollowUpPrompts("Hagia Sophia", null, lang),
+    locationId: null,
+    locationName: null,
+    citations: [],
+    uncertainties: extraUncertainty ? [extraUncertainty] : ["No matching record found in atlas or live web context."],
+    suggestions: [...store.locations.values()].filter((l) => !l.quarantine).slice(0, 3).map((l) => ({ id: l.id, slug: l.slug, name: l.officialName })),
+    language: lang
+  };
+}
+function buildSystemPrompt(lang, groundedDate, atlasPassages, webSnippets) {
+  const parts = [
+    `You are the HeritageAR Guide \u2014 an energetic, accurate, crystal-clear history, architecture, culture, and world-knowledge educator.`,
+    `Today's date is ${groundedDate}. Always answer strictly in language "${lang}".`,
+    `Use the supplied Atlas passages [S#] and Live Web / News results [W#]/[D#]/[N#] below so your answer stays accurate and up to date.`,
+    `Format cleanly with concise paragraphs and bullet points when helpful. Mention uncertainty honestly if something is disputed or outside the sources. Never fabricate URLs, dates, or quotes.`,
+    `End with one brief, fun curiosity or learning prompt when natural so exploring feels rewarding.`
+  ];
+  if (atlasPassages.length > 0) {
+    parts.push(`
+Verified HeritageAR Atlas Context:
+${atlasPassages.join("\n")}`);
+  }
+  if (webSnippets.length > 0) {
+    parts.push(
+      `
+Live Web & News Search Context (retrieved ${groundedDate}):
+${webSnippets.map((ws) => `[${ws.tag}] (${ws.sourceName}) ${ws.label}: ${ws.text}`).join("\n")}`
+    );
+  }
+  return parts.join("\n");
+}
+async function callHfRouter(modelId, systemPrompt, messages) {
+  const hfToken = process.env.HF_TOKEN?.trim();
+  const hfModel = HF_MODEL_MAP[modelId] ?? HF_MODEL_MAP["hf-qwen"];
+  if (!hfToken || !hfModel) return null;
+  const url = await assertSafeExternalUrl(HF_ROUTER_ENDPOINT);
+  if (!ALLOWED_AI_HOSTS.has(url.hostname)) return null;
+  const res = await fetch(url.toString(), {
+    method: "POST",
+    signal: AbortSignal.timeout(18e3),
+    headers: {
+      Authorization: `Bearer ${hfToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: hfModel,
+      temperature: 0.35,
+      max_tokens: 650,
+      messages: [{ role: "system", content: systemPrompt }, ...messages]
+    })
+  });
+  if (!res.ok) throw new Error(`HF Router HTTP ${res.status}`);
+  const data = await res.json();
+  const text = data.choices?.[0]?.message?.content?.trim() ?? "";
+  if (!text) throw new Error("Empty HF Router response");
+  return { text, model: data.model || hfModel };
+}
+async function callPollinationsKeyless(modelAlias, systemPrompt, messages) {
+  if (isCoolingDown("pollinations")) {
+    throw new Error("Pollinations temporarily cooling down");
+  }
+  const safeModel = POLLINATIONS_MODEL_ALLOWLIST.has(modelAlias) ? modelAlias : "openai-fast";
+  const url = await assertSafeExternalUrl(POLLINATIONS_ENDPOINT);
+  if (!ALLOWED_AI_HOSTS.has(url.hostname)) throw new Error("Blocked AI host");
+  const res = await fetch(url.toString(), {
+    method: "POST",
+    signal: AbortSignal.timeout(18e3),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: safeModel,
+      temperature: 0.42,
+      max_tokens: 750,
+      messages: [{ role: "system", content: systemPrompt }, ...messages]
+    })
+  });
+  if (res.status === 402 || res.status === 429) {
+    const bodyText = await res.text().catch(() => "");
+    const match = bodyText.match(/after\s+(\d+)\s*s/i);
+    markCooldown("pollinations", match ? Number(match[1]) + 2 : 45);
+    throw new Error(`Keyless AI cooldown HTTP ${res.status}`);
+  }
+  if (!res.ok) throw new Error(`Keyless AI HTTP ${res.status}`);
+  const data = await res.json();
+  const text = data.choices?.[0]?.message?.content?.trim() ?? "";
+  if (!text) throw new Error("Empty keyless AI response");
+  return { text, model: data.model || safeModel };
+}
+async function callConfiguredEnvProvider(systemPrompt, messages) {
+  const provider = (process.env.AI_PROVIDER ?? "none").trim().toLowerCase();
+  const apiKey = process.env.AI_API_KEY?.trim();
+  const model = process.env.AI_MODEL?.trim();
+  if (provider === "none" || provider === "test-offline" || !apiKey || !model) return null;
+  const maxTokens = Math.min(1200, Math.max(120, Number(process.env.AI_MAX_OUTPUT_TOKENS ?? 650)));
+  const timeoutMs = Math.min(25e3, Math.max(2e3, Number(process.env.AI_TIMEOUT_MS ?? 18e3)));
+  if (provider === "openai-compatible") {
+    const baseUrl = (process.env.AI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "");
+    await assertSafeExternalUrl(`${baseUrl}/chat/completions`);
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.3,
+        max_tokens: maxTokens,
+        messages: [{ role: "system", content: systemPrompt }, ...messages]
+      })
+    });
+    if (!res.ok) throw new Error(`AI provider HTTP ${res.status}`);
+    const data = await res.json();
+    const text = data.choices?.[0]?.message?.content?.trim() ?? "";
+    if (!text) throw new Error("Empty AI response");
+    return { text, provider, model };
+  }
+  if (provider === "anthropic") {
+    const baseUrl = (process.env.AI_BASE_URL?.trim() || "https://api.anthropic.com").replace(/\/$/, "");
+    await assertSafeExternalUrl(`${baseUrl}/v1/messages`);
+    const res = await fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: maxTokens,
+        temperature: 0.3,
+        system: systemPrompt,
+        messages
+      })
+    });
+    if (!res.ok) throw new Error(`AI provider HTTP ${res.status}`);
+    const data = await res.json();
+    const text = (data.content ?? []).filter((c) => c.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n").trim();
+    if (!text) throw new Error("Empty AI response");
+    return { text, provider, model };
+  }
+  return null;
+}
+async function askAssistant(store, input) {
+  const lang = detectLanguage(input.question, input.language);
+  const groundedDate = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const requestedModel = (input.model ?? "auto").trim();
+  const isTestOrOffline = process.env.NODE_ENV === "test" || process.env.AI_PROVIDER === "test-offline" || requestedModel === "extractive";
+  let loc = null;
+  let suggestions = [];
+  if (input.locationId) {
+    const found = store.findLocationByKey(input.locationId);
+    if (found && !found.quarantine) loc = found;
+  }
+  if (!loc) {
+    const res = findNamedLocations(input.question, store);
+    loc = res.best;
+    suggestions = res.suggestions;
+  }
+  if (isTestOrOffline) {
+    return buildExtractiveAnswer(
+      loc,
+      input.question,
+      lang,
+      store,
+      [],
+      [],
+      groundedDate,
+      void 0,
+      suggestions
+    );
+  }
+  const shouldWebSearch = input.webSearch !== false;
+  const cKey = cacheKeyFor(input.question, lang, shouldWebSearch, loc?.id ?? input.locationId ?? null);
+  const cached = getCachedAnswer(cKey);
+  if (cached && (!input.history || input.history.length === 0)) {
+    return {
+      ...cached,
+      modelUsed: `${cached.modelUsed} (cached)`
+    };
+  }
+  const { snippets: webSnippets, searchQueries } = shouldWebSearch ? await fetchLiveWebContext(input.question, lang) : { snippets: [], searchQueries: [] };
+  const atlasExtracted = loc ? extractPassages(loc, store, lang) : { passages: [], allCitations: [] };
+  const atlasPassages = atlasExtracted.passages.map((p, i) => `[S${i + 1}] ${p.label}: ${p.text}`);
+  const systemPrompt = buildSystemPrompt(lang, groundedDate, atlasPassages, webSnippets);
+  const messages = [
+    ...(input.history ?? []).slice(-6).map((m) => ({ role: m.role, content: m.content })),
+    { role: "user", content: input.question }
+  ];
+  const combinedCitations = [];
+  const seenCitUrls = /* @__PURE__ */ new Set();
+  const pushCit = (c) => {
+    const key = c.url || `${c.sourceName}:${c.label}`;
+    if (seenCitUrls.has(key)) return;
+    seenCitUrls.add(key);
+    combinedCitations.push(c);
+  };
+  atlasExtracted.allCitations.slice(0, 3).forEach(pushCit);
+  webSnippets.forEach(
+    (ws) => pushCit({ label: ws.label, url: ws.url, sourceName: ws.sourceName, kind: ws.kind })
+  );
+  try {
+    const envRes = await callConfiguredEnvProvider(systemPrompt, messages);
+    if (envRes) {
+      return {
+        answer: envRes.text,
+        mode: "ai",
+        provider: envRes.provider,
+        modelUsed: envRes.model,
+        webSourcesUsed: webSnippets.length,
+        searchQueries,
+        groundedDate,
+        followUpPrompts: buildFollowUpPrompts(input.question, loc, lang),
+        locationId: loc?.id ?? null,
+        locationName: loc?.officialName ?? null,
+        citations: combinedCitations.slice(0, 6),
+        uncertainties: [],
+        suggestions,
+        language: lang
+      };
+    }
+  } catch {
+  }
+  if (process.env.HF_TOKEN?.trim() && (requestedModel === "auto" || requestedModel.startsWith("hf-"))) {
+    try {
+      const hfRes = await callHfRouter(
+        requestedModel === "auto" ? "hf-qwen" : requestedModel,
+        systemPrompt,
+        messages
+      );
+      if (hfRes) {
+        return {
+          answer: hfRes.text,
+          mode: "ai",
+          provider: "huggingface-router",
+          modelUsed: hfRes.model,
+          webSourcesUsed: webSnippets.length,
+          searchQueries,
+          groundedDate,
+          followUpPrompts: buildFollowUpPrompts(input.question, loc, lang),
+          locationId: loc?.id ?? null,
+          locationName: loc?.officialName ?? null,
+          citations: combinedCitations.slice(0, 6),
+          uncertainties: [],
+          suggestions,
+          language: lang
+        };
+      }
+    } catch {
+    }
+  }
+  const candidateAliases = requestedModel !== "auto" && POLLINATIONS_MODEL_ALLOWLIST.has(requestedModel) ? [requestedModel, "openai-fast"] : ["openai-fast", "gpt-oss-20b"];
+  for (const alias of [...new Set(candidateAliases)]) {
+    if (isCoolingDown("pollinations")) break;
+    try {
+      const freeRes = await callPollinationsKeyless(alias, systemPrompt, messages);
+      const ans = {
+        answer: freeRes.text,
+        mode: "ai",
+        provider: "pollinations-keyless",
+        modelUsed: freeRes.model,
+        webSourcesUsed: webSnippets.length,
+        searchQueries,
+        groundedDate,
+        followUpPrompts: buildFollowUpPrompts(input.question, loc, lang),
+        locationId: loc?.id ?? null,
+        locationName: loc?.officialName ?? null,
+        citations: combinedCitations.slice(0, 6),
+        uncertainties: [],
+        suggestions,
+        language: lang
+      };
+      setCachedAnswer(cKey, ans);
+      return ans;
+    } catch {
+    }
+  }
+  const synth = buildExtractiveAnswer(
+    loc,
+    input.question,
+    lang,
+    store,
+    webSnippets,
+    searchQueries,
+    groundedDate,
+    "Live chat model is momentarily cooling down; synthesized thoroughly from verified atlas dossiers and live web search.",
+    suggestions
+  );
+  if (synth.citations.length > 0 || (synth.webSourcesUsed ?? 0) > 0) {
+    setCachedAnswer(cKey, synth);
+  }
+  return synth;
+}
+
+// src/data/websitesCatalog.ts
+var WEBSITES_CATALOG = [
+  // === 1–9: ENGINEERING & VAULTS ===
+  {
+    slug: "sinan-masonry-lab",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Sinan\u2019s Seismic Masonry Studio",
+    tagline: "Test lead-damped pendentives and grand mosque dome thrust ratios.",
+    essay: "Ottoman Chief Architect Mimar Sinan stabilized 27-meter domes above earthquake faults by flanking a central shell with semi-domes and hollow terracotta jar acoustics.",
+    atlasQuery: "Suleymaniye Mosque",
+    yearRange: "1550\u20131557 CE",
+    themeAccent: "#38BDF8",
+    artKind: "monument",
+    spec: {
+      spanMeters: 27,
+      material: "Cut K\xFCfeki Limestone & Lead Sheets",
+      hotspots: [
+        { label: "Central Pier", detail: "Four elephant piers carry vertical thrust straight to bedrock." },
+        { label: "Semi-Dome Skirt", detail: "Flanking half-domes dissipate outward hoop tension." },
+        { label: "Pendentive Shell", detail: "Spherical triangles transition square bay to circular drum." }
+      ]
+    }
+  },
+  {
+    slug: "pantheon-oculus-optics",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Pantheon Ocular Vault Press",
+    tagline: "Inspect Rome\u2019s unreinforced coffered concrete hemisphere.",
+    essay: "Roman engineers varied aggregate weight from heavy travertine at the base to volcanic pumice around the 8.9-meter open oculus ring.",
+    atlasQuery: "Pantheon",
+    yearRange: "125 CE",
+    themeAccent: "#F59E0B",
+    artKind: "monument",
+    spec: {
+      spanMeters: 43,
+      material: "Graded Roman Pozzolana Concrete",
+      hotspots: [
+        { label: "Open Oculus", detail: "Compression ring eliminates dead load right at the crown." },
+        { label: "Sunken Coffers", detail: "Five stepped rings shave structural weight without losing stiffness." },
+        { label: "Step Rings", detail: "Seven external brick haunches brace lower lateral shear." }
+      ]
+    }
+  },
+  {
+    slug: "nimes-aqueduct-hydraulics",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Pont du Gard Gradient Ledger",
+    tagline: "Explore 50-kilometer Roman water channels sloped at 24 cm per km.",
+    essay: "Roman surveyors leveled triple-tiered limestone arcades using chorobates water sights to keep spring water flowing under gravity for centuries.",
+    atlasQuery: "Pont du Gard",
+    yearRange: "40\u201360 CE",
+    themeAccent: "#06B6D4",
+    artKind: "monument",
+    spec: {
+      spanMeters: 49,
+      material: "Dry-Fitted Yellow Molasse Ashlar",
+      hotspots: [
+        { label: "Specus Channel", detail: "Lined with hydraulic opus signinum plaster to stay watertight." },
+        { label: "6-Ton Voussoirs", detail: "Precision wedged blocks lock without mortar." },
+        { label: "Cutwater Piers", detail: "Triangular stone noses split seasonal Gardon floods." }
+      ]
+    }
+  },
+  {
+    slug: "angkor-baray-hydrology",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Angkor Monsoon Reservoir Matrix",
+    tagline: "Balance tropical canal embankments, laterite spillways, and rice basins.",
+    essay: "Khmer hydraulic engineers transformed Angkor into the largest low-density urban complex of the medieval world through interconnected rectangular barays.",
+    atlasQuery: "Angkor Wat",
+    yearRange: "802\u20131431 CE",
+    themeAccent: "#10B981",
+    artKind: "civilization",
+    spec: {
+      spanMeters: 65,
+      material: "Laterite Core & Dressed Sandstone",
+      hotspots: [
+        { label: "West Baray Dike", detail: "Holds 50 million cubic meters of monsoon runoff for dry-season irrigation." },
+        { label: "Perimeter Moat", detail: "Stabilizes the high sandy water table beneath central temple towers." },
+        { label: "Naga Causeway", detail: "Spans axial drainage channels in ceremonial symmetry." }
+      ]
+    }
+  },
+  {
+    slug: "brunelleschi-herringbone-dome",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Duomo Herringbone Timberlessness",
+    tagline: "Study Florence\u2019s self-supporting double brick shell without wooden centering.",
+    essay: "Filippo Brunelleschi invented vertical spina di pesce brickwork courses that locked each rising ring before scaffolding could ever collapse.",
+    atlasQuery: "Florence",
+    yearRange: "1420\u20131436 CE",
+    themeAccent: "#FB7185",
+    artKind: "monument",
+    spec: {
+      spanMeters: 45,
+      material: "Terracotta Brick & Pietra Forte Chain",
+      hotspots: [
+        { label: "Herringbone Bricks", detail: "Vertical keys bite into horizontal beds to halt inward sliding." },
+        { label: "Inner / Outer Shell", detail: "Hollow cavity cuts weight by a third and hides maintenance stairs." },
+        { label: "Chestnut Tension Chain", detail: "24 timber beams clamped with iron pins resist outward burst." }
+      ]
+    }
+  },
+  {
+    slug: "machu-picchu-seismic-ashlar",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Inca Dancing Ashlar Simulator",
+    tagline: "See how polygonal granite blocks settle back after Andean tremors.",
+    essay: "Inca master masons shaped interlocking polyhedral walls with slightly battered inward slopes that dance briefly during earthquakes and lock back together.",
+    atlasQuery: "Machu Picchu",
+    yearRange: "1450 CE",
+    themeAccent: "#A78BFA",
+    artKind: "monument",
+    spec: {
+      spanMeters: 22,
+      material: "Mortarless Andean Granite",
+      hotspots: [
+        { label: "L-Shaped Corner Locks", detail: "Steps carved across corners prevent vertical seam tearing." },
+        { label: "13-Degree Batter", detail: "Inward taper shifts gravity toward the hill slope." },
+        { label: "Sub-Terrace Gravel", detail: "Crushed granite drainage beds carry 1.8m annual rainfall safely away." }
+      ]
+    }
+  },
+  {
+    slug: "petra-siq-flash-dams",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Nabataean Sandstone Cistern Atlas",
+    tagline: "Map subterranean rock-cut pipes channeling desert flash floods.",
+    essay: "By sealing terraced canyon basins and ceramic pipe conduits across Petra, the Nabataeans sustained vineyards and fountains deep in Jordan\u2019s rose desert.",
+    atlasQuery: "Petra",
+    yearRange: "300 BCE\u2013106 CE",
+    themeAccent: "#F97316",
+    artKind: "monument",
+    spec: {
+      spanMeters: 38,
+      material: "Carved Sandstone & Terracotta Piping",
+      hotspots: [
+        { label: "Diversion Tunnel", detail: "88-meter bypass protects the Siq canyon from winter torrents." },
+        { label: "Pressurized Clay Pipe", detail: "Socketed jars sealed with lime-ash mortar withstand head pressure." },
+        { label: "Subsurface Cistern", detail: "Shaded rock reservoirs cut evaporation by over 90%." }
+      ]
+    }
+  },
+  {
+    slug: "gotland-cog-shipyard",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Baltic Clinker Hull & Windlass",
+    tagline: "Inspect overlapping oak strakes and sternpost rudders of the Hanseatic seas.",
+    essay: "Flat-bottomed northern cogs combined high cargo capacity with shallow beaching versatility across Visby, L\xFCbeck, and Novgorod.",
+    atlasQuery: "Baltic",
+    yearRange: "1250\u20131450 CE",
+    themeAccent: "#60A5FA",
+    artKind: "district",
+    spec: {
+      spanMeters: 28,
+      material: "Quarter-Sawn Baltic Oak & Pine Tar",
+      hotspots: [
+        { label: "Flush Bottom Strakes", detail: "Lets vessels sit upright on tidal harbor flats at low tide." },
+        { label: "Sternpost Rudder", detail: "Centerline pintles outperform fragile side steering oars in swells." },
+        { label: "Single Square Sail", detail: "Reef points adapt wind canvas swiftly in sudden squalls." }
+      ]
+    }
+  },
+  {
+    slug: "yazd-qanat-windcatcher",
+    category: "architecture",
+    engine: "blueprint",
+    title: "Persian Badgir & Qanat Cooling",
+    tagline: "Pass desert breezes across underground snow-fed water channels.",
+    essay: "Paired wind towers and deep qanat aqueducts dropped mudbrick indoor temperatures by 14\xB0C in Yazd without a single mechanical compressor.",
+    atlasQuery: "Persepolis",
+    yearRange: "500 BCE\u20131700 CE",
+    themeAccent: "#34D399",
+    artKind: "civilization",
+    spec: {
+      spanMeters: 34,
+      material: "Sun-Baked Straw Mudbrick (Kahgel)",
+      hotspots: [
+        { label: "Multi-Directional Shaft", detail: "Captures cool high-altitude breeze from any azimuth." },
+        { label: "Qanat Evaporative Well", detail: "Humidifies descending dry desert air above subterranean stream." },
+        { label: "Thermal Dome Vent", detail: "Solar stack effect expels warm ceiling air at noon." }
+      ]
+    }
+  },
+  // === 10–17: SCHOLAR SALONS ===
+  {
+    slug: "baghdad-house-of-wisdom",
+    category: "scholars",
+    engine: "salon",
+    title: "Bayt al-Hikma Translation Hall",
+    tagline: "Step inside 9th-century Baghdad debates on algebra, optics, and astronomy.",
+    essay: "Polylingual scholars in Abbasid Baghdad synthesized Greek geometry, Indian positional numerals, and Persian star tables into foundational mathematical treatises.",
+    atlasQuery: "Al-Khwarizmi",
+    yearRange: "786\u2013860 CE",
+    themeAccent: "#FBBF24",
+    artKind: "figure",
+    spec: {
+      theses: [
+        {
+          speaker: "Muhammad ibn Musa al-Khwarizmi",
+          claim: "Every quadratic unknown can be balanced symmetrically into general algorithmic rules.",
+          counterpoint: "Traditional surveyors still rely on problem-by-problem geometric diagrams."
+        },
+        {
+          speaker: "Al-Kindi",
+          claim: "Natural philosophy progresses only when rational proof tests inherited authorities.",
+          counterpoint: "Strict literati warn against mixing foreign logic with established philology."
+        },
+        {
+          speaker: "Banu Musa Brothers",
+          claim: "Self-regulating pneumatic valves can play flutes and pour mixed fluids autonomously.",
+          counterpoint: "Artisans ask whether automata hold civic utility beyond royal courts."
+        }
+      ]
+    }
+  },
+  {
+    slug: "alexandria-mouseion-scrolls",
+    category: "scholars",
+    engine: "salon",
+    title: "Mouseion of Alexandria Commons",
+    tagline: "Compare Eratosthenes\u2019 Earth circumference with Archimedes\u2019 lever proofs.",
+    essay: "Funded by Ptolemaic patronage, scholars along Alexandria\u2019s harbor measured solar solstice angles in Syene and built pneumatic steam spheres.",
+    atlasQuery: "Archimedes",
+    yearRange: "295\u201348 BCE",
+    themeAccent: "#38BDF8",
+    artKind: "figure",
+    spec: {
+      theses: [
+        {
+          speaker: "Eratosthenes of Cyrene",
+          claim: "A single solstice shadow angle and caravan pace suffice to gauge Earth\u2019s circumference.",
+          counterpoint: "Skeptics doubt straight camel-pacing distances across Upper Egypt."
+        },
+        {
+          speaker: "Hypatia of Alexandria",
+          claim: "Conic sections and astrolabe stereographics unlock universal planetary tables.",
+          counterpoint: "Factional civic unrest threatens secular mathematical schools."
+        }
+      ]
+    }
+  },
+  {
+    slug: "bologna-glossators-guild",
+    category: "scholars",
+    engine: "salon",
+    title: "Bologna Universitas Guild",
+    tagline: "Debate medieval student charters, civic law glosses, and disputation norms.",
+    essay: "Founded in 1088, the student nations of Bologna hired their own professors and fined lecturers who skipped difficult legal passages.",
+    atlasQuery: "University of Bologna",
+    yearRange: "1088\u20131350 CE",
+    themeAccent: "#F43F5E",
+    artKind: "monument",
+    spec: {
+      theses: [
+        {
+          speaker: "Irnerius",
+          claim: "Close textual glosses recover living Roman municipal order for growing Italian communes.",
+          counterpoint: "Feudal magnates assert unwritten customary oaths over written Digest statutes."
+        },
+        {
+          speaker: "Bettisia Gozzadini",
+          claim: "Disputation honors belong to lucid legal reasoning regardless of civic gender customs.",
+          counterpoint: "Conservatives demand closed clerical robes for public lectures."
+        }
+      ]
+    }
+  },
+  {
+    slug: "sankore-timbuktu-courtyard",
+    category: "scholars",
+    engine: "salon",
+    title: "Timbuktu Manuscript Scriptorium",
+    tagline: "Trace West African jurisprudence, Sahara star charts, and paper caravans.",
+    essay: "Over 300,000 manuscripts circulated across Timbuktu\u2019s mudbrick courtyard libraries, valuing fine books above gold salt ingots in Songhai markets.",
+    atlasQuery: "Mali Empire",
+    yearRange: "1327\u20131591 CE",
+    themeAccent: "#F59E0B",
+    artKind: "civilization",
+    spec: {
+      theses: [
+        {
+          speaker: "Ahmad Baba al-Timbukti",
+          claim: "Over 1,600 volumes preserve African historiography, ethics, and astronomy across the Sahel.",
+          counterpoint: "Trans-Saharan paper supply delays compel dense marginal commentary inks."
+        },
+        {
+          speaker: "Mahmud Kati",
+          claim: "Askia\u2019s imperial reforms tie river-port tax records to literate judges in every town.",
+          counterpoint: "Pastoral confederations negotiate seasonal independence along Niger bends."
+        }
+      ]
+    }
+  },
+  {
+    slug: "nalanda-monastic-colloquium",
+    category: "scholars",
+    engine: "salon",
+    title: "Nalanda Nine-Story Debate Gate",
+    tagline: "Enter the gatekeeper logic exam admitting travelers to ancient Bihar\u2019s university.",
+    essay: "For seven centuries, scholars from Tibet, Java, China, and India debated Sanskrit grammar, medicine, and Buddhist epistemology under red-brick stupas.",
+    atlasQuery: "Maurya Empire",
+    yearRange: "427\u20131197 CE",
+    themeAccent: "#FB923C",
+    artKind: "civilization",
+    spec: {
+      theses: [
+        {
+          speaker: "Dharmakirti",
+          claim: "Valid cognition rests strictly on direct perception and non-circular inference.",
+          counterpoint: "Realist Nyaya logicians defend eternal universals beyond mental constructs."
+        },
+        {
+          speaker: "Xuanzang",
+          claim: "Standardized Sanskrit-to-Chinese lexicons harmonize cross-Himalayan scripture exchanges.",
+          counterpoint: "Poetic nuances inevitably shift across distinct tonal languages."
+        }
+      ]
+    }
+  },
+  {
+    slug: "samarkand-ulugbek-seminar",
+    category: "scholars",
+    engine: "salon",
+    title: "Registan Observatory Colleagues",
+    tagline: "Join Ulugh Beg, Ali Qushji, and al-Kashi refining sine tables to nine decimals.",
+    essay: "The Timurid Renaissance turned Samarkand into an instrument factory where royal patronage met trenchant trigonometry.",
+    atlasQuery: "Ulugh Beg",
+    yearRange: "1417\u20131449 CE",
+    themeAccent: "#22D3EE",
+    artKind: "figure",
+    spec: {
+      theses: [
+        {
+          speaker: "Ali Qushji",
+          claim: "Astronomy does not depend on Aristotelian metaphysics; Earth\u2019s motion deserves empirical test.",
+          counterpoint: "Traditional commentators hesitate to decouple celestial spheres from philosophy."
+        },
+        {
+          speaker: "Jamshid al-Kashi",
+          claim: "Iterative sexagesimal approximation yields 16 decimal digits of 2\u03C0 without flaw.",
+          counterpoint: "Scribes demand parallel Indian decimal conversions for merchant clerks."
+        }
+      ]
+    }
+  },
+  {
+    slug: "florence-bottega-perspectiva",
+    category: "scholars",
+    engine: "salon",
+    title: "Medici Optical Perspective Atelier",
+    tagline: "Debate vanishing points, anatomical dissections, and oil glaze chemistry.",
+    essay: "In Renaissance workshops, painting, bronze casting, military fortifications, and mirror optics formed a unified craft of measured observation.",
+    atlasQuery: "Leonardo da Vinci",
+    yearRange: "1465\u20131515 CE",
+    themeAccent: "#E879F9",
+    artKind: "figure",
+    spec: {
+      theses: [
+        {
+          speaker: "Leon Battista Alberti",
+          claim: "A canvas is a transparent Euclidean plane intersecting visual rays toward one horizon point.",
+          counterpoint: "High gothic masters prefer hierarchical gold leaf scale over optical depth."
+        },
+        {
+          speaker: "Leonardo da Vinci",
+          claim: "Water eddies and bird wing vortices obey comparable geometric force lines.",
+          counterpoint: "Patrons press for completed altar commissions rather than notebook experiments."
+        }
+      ]
+    }
+  },
+  {
+    slug: "royal-society-candle-room",
+    category: "scholars",
+    engine: "salon",
+    title: "Nullius in Verba Experiment Room",
+    tagline: "Witness spring mechanics, air-pump bells, and compound flea microscopy.",
+    essay: "Seventeenth-century natural philosophers traded secretive alchemy for witnessed public demonstrations and printed correspondence.",
+    atlasQuery: "Isaac Newton",
+    yearRange: "1660\u20131727 CE",
+    themeAccent: "#818CF8",
+    artKind: "figure",
+    spec: {
+      theses: [
+        {
+          speaker: "Robert Hooke",
+          claim: "Microscopic lenses expose hidden cellular pores throughout ordinary cork and moss.",
+          counterpoint: "Optical chromatic aberration sparks dispute over artifact fringes."
+        },
+        {
+          speaker: "Robert Boyle",
+          claim: "Published failures teach experimentalists as much as triumphant air-pump vacuum trials.",
+          counterpoint: "Aristotelian scholars still argue nature inherently abhors a void."
+        }
+      ]
+    }
+  },
+  // === 18–25: PIGMENTS & ATELIER ===
+  {
+    slug: "badakhshan-lapis-guild",
+    category: "pigments",
+    engine: "pigment",
+    title: "Badakhshan Ultramarine Mills",
+    tagline: "Extract pure blue lazurite crystals using wax-pine resin kneading.",
+    essay: "Raw Afghan lapis turned dull gray if ground bluntly; Venetian color-men kneaded crushed stone in wax dough inside lye water to draw out pure ultramarine.",
+    atlasQuery: "Herat",
+    yearRange: "1200\u20131600 CE",
+    themeAccent: "#2563EB",
+    artKind: "district",
+    spec: {
+      swatches: [
+        { name: "Ultramarine Ash", hex: "#4B77BE", origin: "Second extraction wash" },
+        { name: "Pure Lazurite", hex: "#1D4ED8", origin: "Badakhshan Mine, Afghanistan" },
+        { name: "Gilded Saffron Binder", hex: "#EAB308", origin: "Egg tempera glaze" }
+      ]
+    }
+  },
+  {
+    slug: "iznik-quartz-fritware",
+    category: "pigments",
+    engine: "pigment",
+    title: "Iznik Coral Red Kiln Palette",
+    tagline: "Mix white quartz slip, cobalt oxides, and relief Armenian bole glaze.",
+    essay: "Sixteenth-century Iznik master potters perfected an opaque iron-oxide tomato red that stood slightly proud beneath crystal lead glaze.",
+    atlasQuery: "Istanbul",
+    yearRange: "1555\u20131620 CE",
+    themeAccent: "#EF4444",
+    artKind: "monument",
+    spec: {
+      swatches: [
+        { name: "Armenian Bole Red", hex: "#DC2626", origin: "Kiln relief slip" },
+        { name: "Turquoise Copper", hex: "#0D9488", origin: "Anatolian copper slag" },
+        { name: "Cobalt Underglaze", hex: "#1E3A8A", origin: "Kashan import pigment" }
+      ]
+    }
+  },
+  {
+    slug: "tyrian-murex-vats",
+    category: "pigments",
+    engine: "pigment",
+    title: "Phoenician Murex Dye Vats",
+    tagline: "Combine sea-snail hypobranchial secretions with sunlit wool mordants.",
+    essay: "Twelve thousand Murex brandaris shells yielded scarcely 1.5 grams of fast imperial purple dye that grew brighter rather than fading in Mediterranean sun.",
+    atlasQuery: "Phoenicia",
+    yearRange: "1200 BCE\u2013300 CE",
+    themeAccent: "#9333EA",
+    artKind: "civilization",
+    spec: {
+      swatches: [
+        { name: "Imperial Tyrian", hex: "#7E22CE", origin: "Sunlit Murex trunculus" },
+        { name: "Byssus Sea Silk", hex: "#D97706", origin: "Golden mussel fiber" },
+        { name: "Cretan Lichen Pink", hex: "#EC4899", origin: "Orchil rock moss" }
+      ]
+    }
+  },
+  {
+    slug: "fayum-encaustic-wax",
+    category: "pigments",
+    engine: "pigment",
+    title: "Fayum Beeswax Portrait Kit",
+    tagline: "Blend hot Punic beeswax with red ochre and Egyptian Frit blue.",
+    essay: "Greco-Egyptian panel painters used heated bronze cauteria to fuse luminous, lifelike wax portraits onto oasis cedar wood planks.",
+    atlasQuery: "Egypt",
+    yearRange: "50 BCE\u2013250 CE",
+    themeAccent: "#D97706",
+    artKind: "civilization",
+    spec: {
+      swatches: [
+        { name: "Egyptian Blue Frit", hex: "#0284C7", origin: "First synthetic pigment (3000 BCE)" },
+        { name: "Sinopia Earth Red", hex: "#B45309", origin: "Iron oxide quarry" },
+        { name: "Bleached Punic Wax", hex: "#FEF3C7", origin: "Sun-boiled beeswax binder" }
+      ]
+    }
+  },
+  {
+    slug: "mughal-miniature-mineral-box",
+    category: "pigments",
+    engine: "pigment",
+    title: "Agra Miniature Gilding Tray",
+    tagline: "Crush malachite, cochineal lac, and shell gold with acacia gum arabic.",
+    essay: "Court artists burnished layered mineral pigments using smooth agate stones so jewel-bright manuscripts gleamed under palace lamps.",
+    atlasQuery: "Taj Mahal",
+    yearRange: "1556\u20131658 CE",
+    themeAccent: "#10B981",
+    artKind: "monument",
+    spec: {
+      swatches: [
+        { name: "Indian Yellow (Peori)", hex: "#FACC15", origin: "Traditional luminous glaze" },
+        { name: "Verdigris Emerald", hex: "#059669", origin: "Ground malachite stone" },
+        { name: "Kermes Crimson", hex: "#BE123C", origin: "Resin lac scale dye" }
+      ]
+    }
+  },
+  {
+    slug: "edo-ukiyo-woodblock-inks",
+    category: "pigments",
+    engine: "pigment",
+    title: "Edo Woodblock Pigment Press",
+    tagline: "Layer fugitive dayflower blue, Prussian bero-ai, and cherry-wood keyblocks.",
+    essay: "Hokusai and Hiroshige revolutionized 19th-century Edo prints when synthetic Prussian blue arrived via Nagasaki Dutch traders.",
+    atlasQuery: "Kyoto",
+    yearRange: "1765\u20131860 CE",
+    themeAccent: "#0EA5E9",
+    artKind: "district",
+    spec: {
+      swatches: [
+        { name: "Bero-Ai Indigo", hex: "#0369A1", origin: "Imported Berlin Blue" },
+        { name: "Beni Safflower", hex: "#E11D48", origin: "Fermented Benibana petal" },
+        { name: "Sumi Pine Soot", hex: "#1E293B", origin: "Aged lampblack inkstick" }
+      ]
+    }
+  },
+  {
+    slug: "maya-paliguarskite-blue",
+    category: "pigments",
+    engine: "pigment",
+    title: "Chichen Maya Blue Crucible",
+    tagline: "Bake indigo leaves inside palygorskite clay lattices against acid decay.",
+    essay: "Mesoamerican chemists cooked plant indigo into microporous needle-clay, forging a turquoise pigment practically immune to rain or solvents for 1,200 years.",
+    atlasQuery: "Chichen Itza",
+    yearRange: "600\u20131500 CE",
+    themeAccent: "#06B6D4",
+    artKind: "monument",
+    spec: {
+      swatches: [
+        { name: "Maya Clay Indigo", hex: "#0891B2", origin: "Ticul palygorskite fusion" },
+        { name: "Cinnabar Vermilion", hex: "#DC2626", origin: "Quicksilver ore mercury sulfide" },
+        { name: "Copal Smoke Amber", hex: "#92400E", origin: "Sacred pine tree resin" }
+      ]
+    }
+  },
+  {
+    slug: "kells-vellum-gall-ink",
+    category: "pigments",
+    engine: "pigment",
+    title: "Insular Oak-Gall & Orpiment Bench",
+    tagline: "Grind yellow arsenic-gold, woad indigo, and fermented oak-gall iron ink.",
+    essay: "Monastic scribes balanced razor-trimmed goose quills across calfskin vellum using iron-sulfate gall ink that bit permanently into parchment pores.",
+    atlasQuery: "Dublin",
+    yearRange: "700\u2013850 CE",
+    themeAccent: "#CA8A04",
+    artKind: "district",
+    spec: {
+      swatches: [
+        { name: "Orpiment Gold", hex: "#EAB308", origin: "Golden mineral sulfide" },
+        { name: "Caledonian Woad", hex: "#2563EB", origin: "Fermented Isatis leaf" },
+        { name: "Aged Iron-Gall", hex: "#451A03", origin: "Wasp oak-gall + copperas" }
+      ]
+    }
+  },
+  // === 26–33: SCRIPTS & CIPHERS ===
+  {
+    slug: "babylonian-base60-tablet",
+    category: "scripts",
+    engine: "script",
+    title: "Babylonian Base-60 Wet Clay Lab",
+    tagline: "Translate modern numbers into positional sexagesimal wedges.",
+    essay: "Mesopotamian astronomers bequeathed humanity 60-minute hours and 360-degree circles through a sleek two-symbol reed stylus positional system.",
+    atlasQuery: "Babylon",
+    yearRange: "1900\u2013539 BCE",
+    themeAccent: "#F59E0B",
+    artKind: "civilization",
+    spec: { scriptMode: "babylonian", sampleInput: "142" }
+  },
+  {
+    slug: "roman-lapidary-chisel",
+    category: "scripts",
+    engine: "script",
+    title: "Trajan Epigraphy & Numerals Forge",
+    tagline: "Compute subtractive Roman numerals for triumphal arch dedications.",
+    essay: "Monumental Roman inscriptions omitted lowercase cursives, pairing V-cut shadow serifs with compact additive/subtractive calendar dates.",
+    atlasQuery: "Colosseum",
+    yearRange: "100 BCE\u2013400 CE",
+    themeAccent: "#E11D48",
+    artKind: "monument",
+    spec: { scriptMode: "roman", sampleInput: "1453" }
+  },
+  {
+    slug: "cusco-quipu-knot-ledger",
+    category: "scripts",
+    engine: "script",
+    title: "Cusco Quipu Cotton Knot Encoder",
+    tagline: "Encode decimal census quantities into twisted alpaca and cotton knot tiers.",
+    essay: "Without alphabetical ink, Tawantinsuyu khipukamayuq record-keepers tracked llamas, maize tribute, and military levies in dyed knotted cords.",
+    atlasQuery: "Cusco",
+    yearRange: "1400\u20131532 CE",
+    themeAccent: "#34D399",
+    artKind: "district",
+    spec: { scriptMode: "quipu", sampleInput: "248" }
+  },
+  {
+    slug: "rosetta-elder-futhark-cipher",
+    category: "scripts",
+    engine: "script",
+    title: "Elder Futhark Stone Stave Translator",
+    tagline: "Transliterate names into crisp angular Norse-Germanic woodcarving runes.",
+    essay: "Designed deliberately without horizontal grain-splitting strokes, runic staves adapted naturally to beech staves, bog silver, and granite monoliths.",
+    atlasQuery: "Oslo",
+    yearRange: "150\u2013800 CE",
+    themeAccent: "#38BDF8",
+    artKind: "district",
+    spec: { scriptMode: "runic", sampleInput: "HERITAGE" }
+  },
+  {
+    slug: "plimpton-322-trig-studio",
+    category: "scripts",
+    engine: "script",
+    title: "Plimpton 322 Clay Trigonometry",
+    tagline: "Encode exact right-triangle ratios in Old Babylonian base-60 columns.",
+    essay: "Dating a millennium before Pythagoras, clay tablet Plimpton 322 catalogues clean Pythagorean triples via sexagesimal reciprocals without irrational roots.",
+    atlasQuery: "Mesopotamia",
+    yearRange: "1800 BCE",
+    themeAccent: "#FBBF24",
+    artKind: "civilization",
+    spec: { scriptMode: "babylonian", sampleInput: "360" }
+  },
+  {
+    slug: "pompeii-tavern-wax-ledger",
+    category: "scripts",
+    engine: "script",
+    title: "Pompeii Archival Date Stamper",
+    tagline: "Convert modern dates & inventory values into Roman Imperial numerals.",
+    essay: "Carbonized wax tablets recovered from Pompeii\u2019s houses still preserve bankers\u2019 auction receipts inked with bone styluses.",
+    atlasQuery: "Pompeii",
+    yearRange: "79 CE",
+    themeAccent: "#FB7185",
+    artKind: "monument",
+    spec: { scriptMode: "roman", sampleInput: "2026" }
+  },
+  {
+    slug: "ollantaytambo-census-string",
+    category: "scripts",
+    engine: "script",
+    title: "Sacred Valley Tribute Knots",
+    tagline: "Translate storage silo counts into triple-knot decimal pendant cords.",
+    essay: "Storehouse accountants balanced imperial storehouses stretching across 4,000 kilometers of Qhapaq \xD1an mountain highways.",
+    atlasQuery: "Inca Empire",
+    yearRange: "1438\u20131533 CE",
+    themeAccent: "#10B981",
+    artKind: "civilization",
+    spec: { scriptMode: "quipu", sampleInput: "735" }
+  },
+  {
+    slug: "jelling-harald-runestone",
+    category: "scripts",
+    engine: "script",
+    title: "Jelling Carvers Workshop",
+    tagline: "Engrave digital salutations into Scandinavian runic letterforms.",
+    essay: "Twisting sea-serpent bands wrapped royal runestones proclaiming bridges built and alliances forged across coastal fjords.",
+    atlasQuery: "Copenhagen",
+    yearRange: "965 CE",
+    themeAccent: "#60A5FA",
+    artKind: "district",
+    spec: { scriptMode: "runic", sampleInput: "ATLAS" }
+  },
+  // === 34–41: TRADE & VOYAGES ===
+  {
+    slug: "sogdian-caravan-exchange",
+    category: "trade",
+    engine: "trade",
+    title: "Sogdian Chang\u2019an-Samarkand Manifest",
+    tagline: "Balance bolt silk, raw musk, and blown Roman glass across Pamir passes.",
+    essay: "Sogdian merchant letters preserved near Dunhuang reveal complex family credit networks underwriting four-year trans-Asian camel convoys.",
+    atlasQuery: "Silk Road",
+    yearRange: "300\u2013800 CE",
+    themeAccent: "#F59E0B",
+    artKind: "civilization",
+    spec: {
+      goods: [
+        { name: "Mulberry Silk Bolts", baseSilver: 45, unitKg: 4 },
+        { name: "Kashmir Saffron", baseSilver: 95, unitKg: 1 },
+        { name: "Syrian Blown Glass", baseSilver: 60, unitKg: 3 }
+      ]
+    }
+  },
+  {
+    slug: "venetian-arsenal-galley-deck",
+    category: "trade",
+    engine: "trade",
+    title: "Venetian Muda Convoy Ledger",
+    tagline: "Plan spice and alum tonnage for state-auctioned Mediterranean galleys.",
+    essay: "Inside the Venice Arsenal, assembly-line shipwrights armed standardized merchant galleys sailing yearly convoys toward Alexandria and Constantinople.",
+    atlasQuery: "Venice",
+    yearRange: "1300\u20131550 CE",
+    themeAccent: "#38BDF8",
+    artKind: "district",
+    spec: {
+      goods: [
+        { name: "Malabar Black Pepper", baseSilver: 85, unitKg: 2 },
+        { name: "Chios Mastic Resin", baseSilver: 55, unitKg: 2 },
+        { name: "Phocaea Loom Alum", baseSilver: 30, unitKg: 8 }
+      ]
+    }
+  },
+  {
+    slug: "kilwa-monsoon-dhow-harbor",
+    category: "trade",
+    engine: "trade",
+    title: "Kilwa Swahili Dhow Monsoon Desk",
+    tagline: "Chart gold dust, porcelain, and cowrie manifests on seasonal Indian Ocean winds.",
+    essay: "Northeast winter monsoons pushed teak dhows south from Aden to Kilwa Kisiwani before summer winds carried cargo swiftly home.",
+    atlasQuery: "Zanzibar",
+    yearRange: "1000\u20131500 CE",
+    themeAccent: "#10B981",
+    artKind: "district",
+    spec: {
+      goods: [
+        { name: "Longquan Celadon Ware", baseSilver: 70, unitKg: 5 },
+        { name: "Monomotapa Gold Thread", baseSilver: 140, unitKg: 1 },
+        { name: "Dhofar Frankincense", baseSilver: 50, unitKg: 3 }
+      ]
+    }
+  },
+  {
+    slug: "malacca-spice-strait-toll",
+    category: "trade",
+    engine: "trade",
+    title: "Malacca Harbor Polyglot Guild",
+    tagline: "Manage Banda nutmeg, Sumatran camphor, and Ming porcelain harbor tariffs.",
+    essay: "Eighty-four spoken tongues met on Malacca\u2019s bridges where Malay harbor masters coordinated Gujaratis, Javanese, Fujianese, and Ryukyu pilots.",
+    atlasQuery: "Malacca",
+    yearRange: "1400\u20131511 CE",
+    themeAccent: "#22D3EE",
+    artKind: "district",
+    spec: {
+      goods: [
+        { name: "Moluccan Whole Cloves", baseSilver: 110, unitKg: 1 },
+        { name: "Banda Mace & Nutmeg", baseSilver: 125, unitKg: 1 },
+        { name: "Jingdezhen Blue Bowls", baseSilver: 65, unitKg: 4 }
+      ]
+    }
+  },
+  {
+    slug: "nile-grain-barque-registry",
+    category: "trade",
+    engine: "trade",
+    title: "Ptolemaic Nile Grain Barge Log",
+    tagline: "Load annual Alexandrian wheat barges along flooding Nilometer marks.",
+    essay: "Stone Nilometers at Elephantine predicted harvest surplus before wheat fleets departed Alexandria across the Aegean.",
+    atlasQuery: "Alexandria",
+    yearRange: "250 BCE\u2013150 CE",
+    themeAccent: "#FBBF24",
+    artKind: "district",
+    spec: {
+      goods: [
+        { name: "Delta Emmer Wheat", baseSilver: 22, unitKg: 12 },
+        { name: "Nile Papyrus Rolls", baseSilver: 48, unitKg: 2 },
+        { name: "Nubian Ebony Logs", baseSilver: 90, unitKg: 6 }
+      ]
+    }
+  },
+  {
+    slug: "novgorod-amber-fur-ledger",
+    category: "trade",
+    engine: "trade",
+    title: "Novgorod River Birchbark Market",
+    tagline: "Calculate Baltic amber, beeswax barrels, and sable pelts bound for Bruges.",
+    essay: "Hundreds of ordinary birchbark letters show medieval Novgorod citizens settling debts, loans, and river freight by letter across Eurasia.",
+    atlasQuery: "Novgorod",
+    yearRange: "1100\u20131478 CE",
+    themeAccent: "#A78BFA",
+    artKind: "district",
+    spec: {
+      goods: [
+        { name: "Forest Wax Cakes", baseSilver: 38, unitKg: 7 },
+        { name: "Arctic Sable Pelts", baseSilver: 130, unitKg: 1 },
+        { name: "Samland Raw Amber", baseSilver: 78, unitKg: 2 }
+      ]
+    }
+  },
+  {
+    slug: "taghaza-saharan-salt-train",
+    category: "trade",
+    engine: "trade",
+    title: "Saharan Salt & Kola Caravan Desk",
+    tagline: "Trade quarry salt slabs pound-for-pound against southern forest kola nuts.",
+    essay: "Camel trains up to 12,000 animals strong linked Taghaza rock-salt mines to Timbuktu, Gao, and the Akans\u2019 alluvial goldfields.",
+    atlasQuery: "Timbuktu",
+    yearRange: "900\u20131590 CE",
+    themeAccent: "#F97316",
+    artKind: "district",
+    spec: {
+      goods: [
+        { name: "Taghaza Rock Salt Slab", baseSilver: 52, unitKg: 15 },
+        { name: "Forest Kola Pods", baseSilver: 40, unitKg: 4 },
+        { name: "Beaten Brass Basins", baseSilver: 68, unitKg: 5 }
+      ]
+    }
+  },
+  {
+    slug: "chola-coromandel-fleet",
+    category: "trade",
+    engine: "trade",
+    title: "Chola Bay of Bengal Guild",
+    tagline: "Outlay Tamil temple bronze statues, warhorses, and Indonesian sandalwood.",
+    essay: "Merchant guilds like the Ayyavole 500 raised royal stone inscriptions from Sumatra to Sri Lanka defending maritime trade autonomy.",
+    atlasQuery: "Brihadisvara Temple",
+    yearRange: "985\u20131279 CE",
+    themeAccent: "#EC4899",
+    artKind: "monument",
+    spec: {
+      goods: [
+        { name: "Chola Lost-Wax Bronze", baseSilver: 115, unitKg: 9 },
+        { name: "Coromandel Muslin", baseSilver: 58, unitKg: 2 },
+        { name: "Timor Sandalwood", baseSilver: 72, unitKg: 4 }
+      ]
+    }
+  },
+  // === 42–50: ACOUSTICS & SKIES ===
+  {
+    slug: "epidaurus-limestone-octave",
+    category: "acoustics-skies",
+    engine: "organ",
+    title: "Epidaurus Theatre Resonance Keys",
+    tagline: "Hear pure Pythagorean fifths modeled against 14,000 terraced stone seats.",
+    essay: "Corrugated limestone seat rows act as an acoustic high-pass filter, damping low crowd murmur while carrying crisp vocal harmonics up 60 meters.",
+    atlasQuery: "Epidauros",
+    yearRange: "340 BCE",
+    themeAccent: "#38BDF8",
+    artKind: "monument",
+    spec: {
+      rt60: "1.1s Crisp Trap",
+      freqs: [
+        { note: "Hypate E3", hz: 164.81 },
+        { note: "Parhypate F3", hz: 174.61 },
+        { note: "Lichanos G3", hz: 196 },
+        { note: "Mese A3", hz: 220 },
+        { note: "Paramese B3", hz: 246.94 },
+        { note: "Nete E4", hz: 329.63 }
+      ]
+    }
+  },
+  {
+    slug: "anatolian-hicaz-makam-synth",
+    category: "acoustics-skies",
+    engine: "organ",
+    title: "Ottoman Dar\xFC\u015F\u015Fifa Music Therapy",
+    tagline: "Play modal pentachord drones used inside Edirne\u2019s 15th-century courtyards.",
+    essay: "Seljuk and Ottoman healing complexes paired splashing courtyard fountains with Rast, Rehavi, and Hicaz instrumental ensembles for acoustic calm.",
+    atlasQuery: "Edirne",
+    yearRange: "1488 CE",
+    themeAccent: "#2DD4BF",
+    artKind: "district",
+    spec: {
+      rt60: "2.4s Courtyard Stone",
+      freqs: [
+        { note: "D\xFCg\xE2h A3", hz: 220 },
+        { note: "Dik K\xFCrdi Bb", hz: 235.5 },
+        { note: "Nim Hicaz C#", hz: 278.4 },
+        { note: "Neva D4", hz: 293.66 },
+        { note: "H\xFCseyni E4", hz: 329.63 },
+        { note: "Gerdaniye G4", hz: 392 }
+      ]
+    }
+  },
+  {
+    slug: "stonehenge-bluestone-ring",
+    category: "acoustics-skies",
+    engine: "organ",
+    title: "Salisbury Sarsen Sound Chamber",
+    tagline: "Trigger ringing Preseli dolerite and sarsen lintel standing waves.",
+    essay: "Welsh Preseli spotted dolerites produce clear metallic lithophone tones when tapped, echoing softly inside the concentric stone ring.",
+    atlasQuery: "Stonehenge",
+    yearRange: "2500 BCE",
+    themeAccent: "#A78BFA",
+    artKind: "monument",
+    spec: {
+      rt60: "0.6s Open-Sky Reflect",
+      freqs: [
+        { note: "Sarsen Drone G2", hz: 98 },
+        { note: "Bluestone I", hz: 261.63 },
+        { note: "Bluestone II", hz: 293.66 },
+        { note: "Bluestone III", hz: 349.23 },
+        { note: "Lintel Harmonic", hz: 523.25 }
+      ]
+    }
+  },
+  {
+    slug: "hagia-sophia-marble-echo",
+    category: "acoustics-skies",
+    engine: "organ",
+    title: "Hagia Sophia Pendentive Reverb",
+    tagline: "Test choral intervals beneath a 55-meter Byzantine dome acoustic canopy.",
+    essay: "Modern acoustic sweeps of Hagia Sophia reveal an 11-second reverberation decay tail at low frequencies that wraps single voices in choral shimmer.",
+    atlasQuery: "Hagia Sophia",
+    yearRange: "537 CE",
+    themeAccent: "#FBBF24",
+    artKind: "monument",
+    spec: {
+      rt60: "11.4s Vaulted Tail",
+      freqs: [
+        { note: "Byzantine Ison C3", hz: 130.81 },
+        { note: "Pa D3", hz: 146.83 },
+        { note: "Vou E3", hz: 164.81 },
+        { note: "Ga F3", hz: 174.61 },
+        { note: "Di G3", hz: 196 },
+        { note: "Ke A3", hz: 220 }
+      ]
+    }
+  },
+  {
+    slug: "jaipur-jantar-mantar-gnomon",
+    category: "acoustics-skies",
+    engine: "cosmos",
+    title: "Samrat Yantra Equinoctial Dial",
+    tagline: "Simulate India\u2019s 27-meter marble gnomon casting 2-second solar readings.",
+    essay: "Maharaja Jai Singh II built giant masonry sundials across Jaipur so shadow fringes move one millimeter every second along calibrated quadrants.",
+    atlasQuery: "Jaipur",
+    yearRange: "1734 CE",
+    themeAccent: "#F97316",
+    artKind: "district",
+    spec: { latitude: 26.92, observatoryCity: "Jaipur, India" }
+  },
+  {
+    slug: "maragheh-tusi-observatory",
+    category: "acoustics-skies",
+    engine: "cosmos",
+    title: "Maragheh Brass Meridian Arc",
+    tagline: "Track solar noon elevations calculated by Nasir al-Din al-Tusi\u2019s team.",
+    essay: "Rising in 1259 in northwestern Iran, Maragheh hosted astronomers from Damascus to China refining the Tusi-couple geometric planetary theorems.",
+    atlasQuery: "Nasir al-Din al-Tusi",
+    yearRange: "1259 CE",
+    themeAccent: "#38BDF8",
+    artKind: "figure",
+    spec: { latitude: 37.38, observatoryCity: "Maragheh, Iran" }
+  },
+  {
+    slug: "chichen-equinox-serpent",
+    category: "acoustics-skies",
+    engine: "cosmos",
+    title: "El Castillo Equinox Shadow Projector",
+    tagline: "Adjust solar declination and hour angle along Yucat\xE1n\u2019s stepped pyramid.",
+    essay: "Twice every year at spring and autumn equinoxes, seven triangles of sunlight link with carved stone plumed-serpent heads at the balustrade base.",
+    atlasQuery: "Chichen Itza",
+    yearRange: "1050 CE",
+    themeAccent: "#10B981",
+    artKind: "monument",
+    spec: { latitude: 20.68, observatoryCity: "Yucat\xE1n, Mexico" }
+  },
+  {
+    slug: "uraniborg-tycho-quadrant",
+    category: "acoustics-skies",
+    engine: "cosmos",
+    title: "Hven Island Brass Sextant Almanac",
+    tagline: "Plot pre-telescopic naked-eye star altitudes across Scandinavian latitude 55\xB0N.",
+    essay: "On wind-swept Ven island, Tycho Brahe achieved 1-arcminute star precision that later allowed Johannes Kepler to uncover elliptical planetary orbits.",
+    atlasQuery: "Tycho Brahe",
+    yearRange: "1576\u20131597 CE",
+    themeAccent: "#818CF8",
+    artKind: "figure",
+    spec: { latitude: 55.9, observatoryCity: "Hven Island, \xD8resund" }
+  },
+  {
+    slug: "machu-intihuatana-ridge-atlas",
+    category: "acoustics-skies",
+    engine: "atlas",
+    title: "Andean Intihuatana Crest Station",
+    tagline: "Survey high-altitude microclimates, agricultural terraces, and cloud-forest pass coordinates.",
+    essay: "Perched 2,430 meters above the meandering Urubamba canyon, Machu Picchu bridges frozen glacier summits and warm Amazon foothills.",
+    atlasQuery: "Machu Picchu",
+    yearRange: "1450 CE",
+    themeAccent: "#34D399",
+    artKind: "monument",
+    spec: {
+      coords: { lat: -13.1631, lng: -72.545, elevM: 2430, climate: "Subtropical Highland Cloud Forest" }
+    }
+  }
+];
+
+// server/services/mediaResolver.ts
+var NON_PHOTO_REGEX = /\b(svg|icon|logo|flag|coat[_ ]of[_ ]arms|arms[_ ]of|emblem|seal|map|plan|diagram|chart|graph|drawing|sketch|illustration|engraving|etching|woodcut|lithograph|caricature|cartoon|painting|fresco|miniature|manuscript|poster|stamp|signature|autograph|blueprint|layout|vector|schematic|cross[-_ ]section|elevation|watermark)\b/i;
+var PHOTO_EXT_REGEX = /\.(jpe?g|png|webp)(\?|$)/i;
+var commonsCache = /* @__PURE__ */ new Map();
+var COMMONS_TTL_MS = 1e3 * 60 * 60 * 12;
+var websiteThumbsCache = null;
+var websiteThumbsPromise = null;
+function isPhotorealisticUrl(url, title = "") {
+  if (!url.startsWith("https://") && !url.startsWith("http://")) return false;
+  if (/\.svg(\?|$)/i.test(url)) return false;
+  if (!PHOTO_EXT_REGEX.test(url) && !url.includes("/thumb/")) return false;
+  if (NON_PHOTO_REGEX.test(title) || NON_PHOTO_REGEX.test(url)) return false;
+  return true;
+}
+async function searchWikimediaCommonsPhoto(query, excludeUrls) {
+  const clean = query.trim().slice(0, 120);
+  if (!clean) return null;
+  const cacheKey = clean.toLowerCase();
+  const cached = commonsCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < COMMONS_TTL_MS) {
+    if (cached.url && !excludeUrls?.has(cached.url)) return cached.url;
+    if (!cached.url) return null;
+  }
+  try {
+    const apiUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(
+      `${clean} filetype:bitmap`
+    )}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|dimensions&iiurlwidth=900&format=json`;
+    await assertSafeExternalUrl(apiUrl);
+    const res = await fetch(apiUrl, {
+      headers: { "User-Agent": "HeritageAR-Atlas/2.0 (Photorealistic Media Resolver)" },
+      signal: AbortSignal.timeout(6e3)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const pages = Object.values(data.query?.pages ?? {}).sort(
+      (a, b) => (a.index ?? 99) - (b.index ?? 99)
+    );
+    const candidates = [];
+    for (const p of pages) {
+      const title = p.title ?? "";
+      const info = p.imageinfo?.[0];
+      if (!info) continue;
+      if (info.mime && !["image/jpeg", "image/png", "image/webp"].includes(info.mime)) continue;
+      const w = info.width ?? 0;
+      const h = info.height ?? 0;
+      if (w > 0 && h > 0 && (w < 400 || h / w > 2.2)) continue;
+      const chosen = info.thumburl || info.url;
+      if (!chosen) continue;
+      if (!isPhotorealisticUrl(chosen, title)) continue;
+      candidates.push(chosen);
+    }
+    const first = candidates[0] ?? null;
+    commonsCache.set(cacheKey, { url: first, at: Date.now() });
+    for (const c of candidates) {
+      if (!excludeUrls?.has(c)) return c;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+async function resolveWebsitePhotorealisticThumbs() {
+  const isSparse = websiteThumbsCache && Object.keys(websiteThumbsCache.map).length < Math.ceil(WEBSITES_CATALOG.length * 0.5);
+  const ttl = isSparse ? 1e3 * 60 * 2 : COMMONS_TTL_MS;
+  if (websiteThumbsCache && Date.now() - websiteThumbsCache.at < ttl) {
+    return websiteThumbsCache.map;
+  }
+  if (websiteThumbsPromise) return websiteThumbsPromise;
+  websiteThumbsPromise = (async () => {
+    const result = {};
+    const used = /* @__PURE__ */ new Set();
+    const queue = [...WEBSITES_CATALOG];
+    const concurrency = 2;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (queue.length > 0) {
+        const site = queue.shift();
+        if (!site) break;
+        const primary = await searchWikimediaCommonsPhoto(site.atlasQuery, used);
+        let chosen = primary;
+        if (!chosen) {
+          await new Promise((r) => setTimeout(r, 180));
+          chosen = await searchWikimediaCommonsPhoto(`${site.title.split(" ")[0]} architecture monument`, used);
+        }
+        if (chosen && !used.has(chosen)) {
+          used.add(chosen);
+          result[site.slug] = chosen;
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    });
+    await Promise.all(workers);
+    websiteThumbsCache = { map: result, at: Date.now() };
+    websiteThumbsPromise = null;
+    return result;
+  })();
+  return websiteThumbsPromise;
+}
+
+// server/services/worldExplorer.ts
+var USER_AGENT = process.env.WIKIDATA_USER_AGENT || "HeritageAR-GlobalAtlas/1.0 (https://heritagear.local)";
+var cache = /* @__PURE__ */ new Map();
+var TTL_MS = 15 * 60 * 1e3;
+var GEOM_TTL_MS = 60 * 60 * 1e3;
+function getCached(key) {
+  const hit = cache.get(key);
+  if (!hit || hit.expiresAt < Date.now()) {
+    cache.delete(key);
+    return null;
+  }
+  return hit.data;
+}
+function setCached(key, data, ttl = TTL_MS) {
+  if (cache.size > 1e3) {
+    const oldest = cache.keys().next().value;
+    if (oldest) cache.delete(oldest);
+  }
+  cache.set(key, { expiresAt: Date.now() + ttl, data });
+}
+function weatherLabel(code) {
+  if (code === 0) return "Clear sky";
+  if (code === 1 || code === 2) return "Partly cloudy";
+  if (code === 3) return "Overcast";
+  if (code === 45 || code === 48) return "Misty / Fog";
+  if (code >= 51 && code <= 57) return "Light drizzle";
+  if (code >= 61 && code <= 67) return "Rain";
+  if (code >= 71 && code <= 77) return "Snow";
+  if (code >= 80 && code <= 82) return "Passing showers";
+  if (code >= 95) return "Thunderstorm";
+  return "Variable conditions";
+}
+async function safeJson(url, timeoutMs = 4500, init) {
+  try {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json",
+        ...init?.headers ?? {}
+      },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+async function fetchLiveWeather(lat, lng) {
+  const roundedKey = `wx:${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = getCached(roundedKey);
+  if (cached) return cached;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,cloud_cover,wind_speed_10m`;
+  const data = await safeJson(url, 3800);
+  if (!data?.current) return null;
+  const c = data.current;
+  const out = {
+    temperatureC: Math.round(c.temperature_2m * 10) / 10,
+    feelsLikeC: Math.round(c.apparent_temperature * 10) / 10,
+    windKmh: Math.round(c.wind_speed_10m * 10) / 10,
+    humidityPct: Math.round(c.relative_humidity_2m),
+    cloudCoverPct: Math.round(c.cloud_cover),
+    isDay: c.is_day === 1,
+    weatherCode: c.weather_code,
+    conditionLabel: weatherLabel(c.weather_code),
+    observedAt: c.time
+  };
+  setCached(roundedKey, out);
+  return out;
+}
+async function searchWikiBestTitle(query, wikiLang) {
+  const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=3&format=json&origin=*`;
+  const data = await safeJson(url, 3500);
+  return data?.query?.search?.[0]?.title ?? null;
+}
+async function fetchWikiSummary(title, lang, contextHint) {
+  const wikiLang = lang || "en";
+  const tryLang = async (l, t) => {
+    const url = `https://${l}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(t.replace(/\s+/g, "_"))}`;
+    const res2 = await safeJson(url, 3600);
+    if (res2?.extract && res2.type !== "disambiguation") {
+      return { ...res2, langUsed: l };
+    }
+    return null;
+  };
+  let res = await tryLang(wikiLang, title);
+  if (res) return res;
+  const searchTerm = contextHint ? `${title} ${contextHint}` : title;
+  const bestPrimary = await searchWikiBestTitle(searchTerm, wikiLang);
+  if (bestPrimary) {
+    res = await tryLang(wikiLang, bestPrimary);
+    if (res) return res;
+  }
+  if (wikiLang !== "en") {
+    res = await tryLang("en", title);
+    if (res) return res;
+    const bestEn = await searchWikiBestTitle(searchTerm, "en");
+    if (bestEn) {
+      res = await tryLang("en", bestEn);
+      if (res) return res;
+    }
+  }
+  return null;
+}
+var SKIP_HEADINGS = /* @__PURE__ */ new Set([
+  "kaynak\xE7a",
+  "kaynaklar",
+  "ayr\u0131ca bak\u0131n\u0131z",
+  "d\u0131\u015F ba\u011Flant\u0131lar",
+  "notlar",
+  "dipnotlar",
+  "galeri",
+  "references",
+  "see also",
+  "external links",
+  "notes",
+  "further reading",
+  "gallery",
+  "bibliography",
+  "citations",
+  "\u0645\u0631\u0627\u062C\u0639",
+  "\u0627\u0646\u0638\u0631 \u0623\u064A\u0636\u0627",
+  "\u0648\u0635\u0644\u0627\u062A \u062E\u0627\u0631\u062C\u064A\u0629",
+  "r\xE9f\xE9rences",
+  "voir aussi",
+  "liens externes",
+  "notes et r\xE9f\xE9rences",
+  "referencias",
+  "v\xE9ase tambi\xE9n",
+  "enlaces externos",
+  "bibliograf\xEDa",
+  "einzelnachweise",
+  "siehe auch",
+  "weblinks",
+  "literatur",
+  "note",
+  "bibliografia",
+  "voci correlate",
+  "collegamenti esterni",
+  "refer\xEAncias",
+  "ver tamb\xE9m",
+  "liga\xE7\xF5es externas",
+  "\u043F\u0440\u0438\u043C\u0435\u0447\u0430\u043D\u0438\u044F",
+  "\u0441\u043C. \u0442\u0430\u043A\u0436\u0435",
+  "\u0441\u0441\u044B\u043B\u043A\u0438",
+  "\u043B\u0438\u0442\u0435\u0440\u0430\u0442\u0443\u0440\u0430",
+  "\u53C2\u8003\u6587\u732E",
+  "\u5916\u90E8\u94FE\u63A5",
+  "\u53C2\u89C1",
+  "\u811A\u6CE8",
+  "\u95A2\u9023\u9805\u76EE",
+  "\u5916\u90E8\u30EA\u30F3\u30AF",
+  "\uAC01\uC8FC",
+  "\uAC19\uC774 \uBCF4\uAE30",
+  "\uC678\uBD80 \uB9C1\uD06C",
+  "\u0645\u0646\u0627\u0628\u0639",
+  "\u062C\u0633\u062A\u0627\u0631\u0647\u0627\u06CC \u0648\u0627\u0628\u0633\u062A\u0647",
+  "\u067E\u06CC\u0648\u0646\u062F \u0628\u0647 \u0628\u06CC\u0631\u0648\u0646",
+  "referensi",
+  "lihat pula",
+  "pranala luar",
+  "tham kh\u1EA3o",
+  "xem th\xEAm",
+  "li\xEAn k\u1EBFt ngo\xE0i",
+  "referenties",
+  "zie ook",
+  "externe links",
+  "przypisy",
+  "zobacz te\u017C",
+  "linki zewn\u0119trzne",
+  "\u043F\u0440\u0438\u043C\u0456\u0442\u043A\u0438",
+  "\u0434\u0438\u0432. \u0442\u0430\u043A\u043E\u0436",
+  "\u043F\u043E\u0441\u0438\u043B\u0430\u043D\u043D\u044F",
+  "\u03C0\u03B1\u03C1\u03B1\u03C0\u03BF\u03BC\u03C0\u03AD\u03C2",
+  "\u03B4\u03B5\u03AF\u03C4\u03B5 \u03B5\u03C0\u03AF\u03C3\u03B7\u03C2",
+  "\u03B5\u03BE\u03C9\u03C4\u03B5\u03C1\u03B9\u03BA\u03BF\u03AF \u03C3\u03CD\u03BD\u03B4\u03B5\u03C3\u03BC\u03BF\u03B9",
+  "referenser",
+  "se \xE4ven",
+  "externa l\xE4nkar",
+  "\u0E2D\u0E49\u0E32\u0E07\u0E2D\u0E34\u0E07",
+  "\u0E14\u0E39\u0E40\u0E1E\u0E34\u0E48\u0E21",
+  "\u0E41\u0E2B\u0E25\u0E48\u0E07\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E2D\u0E37\u0E48\u0E19",
+  "\u05D4\u05E2\u05E8\u05D5\u05EA \u05E9\u05D5\u05DC\u05D9\u05D9\u05DD",
+  "\u05E8\u05D0\u05D5 \u05D2\u05DD",
+  "\u05E7\u05D9\u05E9\u05D5\u05E8\u05D9\u05DD \u05D7\u05D9\u05E6\u05D5\u05E0\u05D9\u05D9\u05DD"
+]);
+function parseWikiSections(rawText) {
+  const sections = [];
+  const regex = /\n={2,3}\s*([^=\n]{2,80}?)\s*={2,3}\n/g;
+  const parts = [];
+  let match;
+  while ((match = regex.exec(rawText)) !== null) {
+    parts.push({
+      heading: match[1].trim(),
+      start: match.index + match[0].length,
+      end: rawText.length
+    });
+  }
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i + 1 < parts.length) {
+      parts[i].end = rawText.lastIndexOf("\n=", parts[i + 1].start);
+      if (parts[i].end < parts[i].start) parts[i].end = parts[i + 1].start;
+    }
+    const heading = parts[i].heading;
+    if (SKIP_HEADINGS.has(heading.toLowerCase())) continue;
+    const body = rawText.slice(parts[i].start, parts[i].end).replace(/={2,4}[^=\n]+={2,4}/g, "").replace(/\n{3,}/g, "\n\n").trim();
+    if (body.length < 70) continue;
+    sections.push({ heading, content: body.slice(0, 1800) });
+    if (sections.length >= 8) break;
+  }
+  return sections;
+}
+function parseNumericClaim(claim) {
+  if (!Array.isArray(claim) || claim.length === 0) return null;
+  const first = claim[0];
+  const amount = first?.mainsnak?.datavalue?.value?.amount;
+  if (!amount) return null;
+  const num = Number(amount);
+  return Number.isFinite(num) ? Math.round(num * 10) / 10 : null;
+}
+function parseInceptionClaim(claim) {
+  if (!Array.isArray(claim) || claim.length === 0) return null;
+  const first = claim[0];
+  const t = first?.mainsnak?.datavalue?.value?.time;
+  if (typeof t !== "string") return null;
+  const m = t.match(/^([+-])(\d{1,5})-/);
+  if (!m) return null;
+  const year = Number(m[2]);
+  if (!Number.isFinite(year) || year === 0) return null;
+  return m[1] === "-" ? `M\xD6 ${year} / ${year} BCE` : String(year);
+}
+function parseWebsiteClaim(claim) {
+  if (!Array.isArray(claim) || claim.length === 0) return null;
+  const first = claim[0];
+  const url = first?.mainsnak?.datavalue?.value;
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) return url;
+  return null;
+}
+async function fetchWikidataFacts(qid) {
+  if (!/^Q\d+$/.test(qid)) return null;
+  const key = `wd:${qid}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const data = await safeJson(`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`, 3800);
+  const claims = data?.entities?.[qid]?.claims;
+  if (!claims) return null;
+  const areaRaw = parseNumericClaim(claims.P2046);
+  const out = {
+    qid,
+    population: parseNumericClaim(claims.P1082),
+    elevationM: parseNumericClaim(claims.P2044),
+    areaKm2: areaRaw !== null && areaRaw > 0 ? areaRaw : null,
+    inceptionYear: parseInceptionClaim(claims.P571),
+    website: parseWebsiteClaim(claims.P856)
+  };
+  setCached(key, out, GEOM_TTL_MS);
+  return out;
+}
+async function fetchWikiLongArticle(title, wikiLang) {
+  const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageprops&explaintext=true&exsectionformat=wiki&ppprop=wikibase_item&titles=${encodeURIComponent(title)}&format=json&origin=*`;
+  const data = await safeJson(url, 5500);
+  const pages = data?.query?.pages;
+  if (!pages) return { extendedHistory: null, sections: [], facts: null };
+  const first = Object.values(pages)[0];
+  const raw = first?.extract?.trim() ?? "";
+  const qid = first?.pageprops?.wikibase_item ?? null;
+  const sections = raw ? parseWikiSections(raw) : [];
+  const extendedHistory = sections.length > 0 ? null : raw ? raw.slice(0, 7500) : null;
+  const facts = qid ? await fetchWikidataFacts(qid) : null;
+  return { extendedHistory, sections, facts };
+}
+async function fetchWikiGeosearch(lat, lng, lang) {
+  const wikiLang = lang || "en";
+  const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(5)}|${lng.toFixed(5)}&gsradius=10000&gslimit=12&format=json&origin=*`;
+  const geoRes = await safeJson(url, 4e3);
+  let items = geoRes?.query?.geosearch ?? [];
+  let usedLang = wikiLang;
+  if (items.length < 4 && wikiLang !== "en") {
+    const enRes = await safeJson(
+      `https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(5)}|${lng.toFixed(5)}&gsradius=10000&gslimit=12&format=json&origin=*`,
+      4e3
+    );
+    if ((enRes?.query?.geosearch?.length ?? 0) > items.length) {
+      items = enRes?.query?.geosearch ?? [];
+      usedLang = "en";
+    }
+  }
+  const top = items.slice(0, 9);
+  const summaries = await Promise.all(
+    top.map(async (item) => {
+      const sUrl = `https://${usedLang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(item.title.replace(/\s+/g, "_"))}`;
+      return safeJson(sUrl, 2200);
+    })
+  );
+  const seenThumbs = /* @__PURE__ */ new Set();
+  return top.map((item, idx) => {
+    const sum = summaries[idx];
+    const rawThumb = sum?.originalimage?.source ?? sum?.thumbnail?.source ?? null;
+    const cleanThumb = rawThumb && !seenThumbs.has(rawThumb) ? rawThumb : null;
+    if (cleanThumb) seenThumbs.add(cleanThumb);
+    return {
+      pageId: item.pageid,
+      title: sum?.title ?? item.title,
+      distanceM: Math.round(item.dist),
+      lat: item.lat,
+      lng: item.lon,
+      url: sum?.content_urls?.desktop?.page ?? `https://${usedLang}.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, "_"))}`,
+      summary: sum?.extract ?? null,
+      thumbnailUrl: cleanThumb
+    };
+  });
+}
+async function fetchMythologyEntries(placeName, country, lang) {
+  const wikiLang = lang || "en";
+  const primaryQueries = lang === "tr" ? [`${placeName} efsane mitoloji`, `${placeName} antik tarih`] : lang === "ar" ? [`${placeName} \u0623\u0633\u0637\u0648\u0631\u0629 \u062A\u0631\u0627\u062B \u062A\u0627\u0631\u064A\u062E`] : lang === "fr" ? [`${placeName} l\xE9gende mythologie histoire`] : lang === "es" ? [`${placeName} leyenda mitolog\xEDa historia`] : lang === "de" ? [`${placeName} Legende Mythologie Geschichte`] : lang === "ru" ? [`${placeName} \u043B\u0435\u0433\u0435\u043D\u0434\u0430 \u043C\u0438\u0444\u043E\u043B\u043E\u0433\u0438\u044F \u0438\u0441\u0442\u043E\u0440\u0438\u044F`] : lang === "ja" ? [`${placeName} \u4F1D\u8AAC \u795E\u8A71 \u6B74\u53F2`] : lang === "zh" ? [`${placeName} \u4F20\u8BF4 \u795E\u8BDD \u5386\u53F2`] : [`${placeName} ${country ?? ""} mythology legend folklore`.trim(), `${placeName} ancient history legend`];
+  let hits = [];
+  let usedLang = wikiLang;
+  for (const term of primaryQueries) {
+    const url = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(term)}&srlimit=6&format=json&origin=*`;
+    const data = await safeJson(url, 3800);
+    if ((data?.query?.search?.length ?? 0) > hits.length) {
+      hits = data?.query?.search ?? [];
+      usedLang = wikiLang;
+    }
+    if (hits.length >= 3) break;
+  }
+  if (hits.length < 3 && wikiLang !== "en") {
+    const enData = await safeJson(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(`${placeName} ${country ?? ""} legend mythology history`)}&srlimit=6&format=json&origin=*`,
+      3800
+    );
+    if ((enData?.query?.search?.length ?? 0) > hits.length) {
+      hits = enData?.query?.search ?? [];
+      usedLang = "en";
+    }
+  }
+  return hits.slice(0, 6).map((h) => ({
+    title: h.title,
+    excerpt: h.snippet.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").trim(),
+    sourceUrl: `https://${usedLang}.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/\s+/g, "_"))}`
+  }));
+}
+async function resolvePlaceByCoords(lat, lng, lang = "en") {
+  const key = `scan2:${lang}:${lat.toFixed(3)},${lng.toFixed(3)}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const nomUrl = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&zoom=14&addressdetails=1&accept-language=${lang}`;
+  const [nom, weather, nearby] = await Promise.all([
+    safeJson(nomUrl, 4500),
+    fetchLiveWeather(lat, lng),
+    fetchWikiGeosearch(lat, lng, lang)
+  ]);
+  const addr = nom?.address ?? {};
+  const suburb = addr.suburb ?? addr.neighbourhood ?? addr.quarter ?? null;
+  const district = addr.city_district ?? addr.district ?? addr.county ?? addr.town ?? addr.village ?? null;
+  const city = addr.city ?? addr.municipality ?? addr.town ?? addr.state ?? addr.province ?? null;
+  const state = addr.state ?? addr.province ?? addr.region ?? null;
+  const country = addr.country ?? null;
+  const placeName = nom?.name || suburb || district || city || `${lat.toFixed(3)}, ${lng.toFixed(3)}`;
+  const searchTopic = district && city && district !== city ? district : city || placeName;
+  const [wikiMain, mythology] = await Promise.all([
+    fetchWikiSummary(searchTopic, lang, country),
+    fetchMythologyEntries(searchTopic, country, lang)
+  ]);
+  const usedLang = wikiMain?.langUsed ?? (lang || "en");
+  const article = wikiMain?.title ? await fetchWikiLongArticle(wikiMain.title, usedLang) : { extendedHistory: null, sections: [], facts: null };
+  const mainThumb = wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? null;
+  const dedupedNearby = nearby.map(
+    (n) => n.thumbnailUrl && mainThumb && n.thumbnailUrl === mainThumb ? { ...n, thumbnailUrl: null } : n
+  );
+  const out = {
+    query: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+    displayName: nom?.display_name ?? [suburb, district, city, country].filter(Boolean).join(", ") ?? placeName,
+    placeName,
+    district,
+    city,
+    state,
+    country,
+    suburb,
+    latitude: lat,
+    longitude: lng,
+    language: lang,
+    summary: wikiMain?.extract ?? nearby[0]?.summary ?? null,
+    extendedHistory: article.extendedHistory,
+    sections: article.sections,
+    facts: article.facts,
+    thumbnailUrl: mainThumb,
+    wikipediaUrl: wikiMain?.content_urls?.desktop?.page ?? nearby[0]?.url ?? null,
+    weather,
+    nearbySites: dedupedNearby,
+    mythology,
+    sources: [
+      { name: "OpenStreetMap Nominatim", url: `https://www.openstreetmap.org/#map=14/${lat.toFixed(4)}/${lng.toFixed(4)}` },
+      ...wikiMain?.content_urls?.desktop?.page ? [{ name: "Wikipedia Archive", url: wikiMain.content_urls.desktop.page }] : [],
+      ...article.facts?.qid ? [{ name: `Wikidata (${article.facts.qid})`, url: `https://www.wikidata.org/wiki/${article.facts.qid}` }] : [],
+      { name: "Open-Meteo Live Telemetry", url: "https://open-meteo.com/" }
+    ],
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  setCached(key, out);
+  return out;
+}
+async function resolvePlaceByQuery(rawQuery, lang = "en") {
+  const q = rawQuery.trim().slice(0, 140);
+  if (q.length < 2) return null;
+  const key = `resolve2:${lang}:${q.toLowerCase()}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=1&addressdetails=1&accept-language=${lang}`;
+  const hits = await safeJson(nomUrl, 4500);
+  if (hits && hits.length > 0) {
+    const h = hits[0];
+    const lat = Number(h.lat);
+    const lng = Number(h.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      const addr = h.address ?? {};
+      const [weather, nearby, wikiMain, mythology] = await Promise.all([
+        fetchLiveWeather(lat, lng),
+        fetchWikiGeosearch(lat, lng, lang),
+        fetchWikiSummary(h.name || q, lang, addr.country ?? null),
+        fetchMythologyEntries(h.name || q, addr.country ?? null, lang)
+      ]);
+      const usedLang = wikiMain?.langUsed ?? (lang || "en");
+      const article = wikiMain?.title ? await fetchWikiLongArticle(wikiMain.title, usedLang) : { extendedHistory: null, sections: [], facts: null };
+      const mainThumb = wikiMain?.originalimage?.source ?? wikiMain?.thumbnail?.source ?? null;
+      const dedupedNearby = nearby.map(
+        (n) => n.thumbnailUrl && mainThumb && n.thumbnailUrl === mainThumb ? { ...n, thumbnailUrl: null } : n
+      );
+      const out = {
+        query: q,
+        displayName: h.display_name,
+        placeName: h.name || q,
+        district: addr.city_district ?? addr.district ?? addr.county ?? addr.town ?? addr.village ?? null,
+        city: addr.city ?? addr.municipality ?? addr.state ?? null,
+        state: addr.state ?? addr.province ?? addr.region ?? null,
+        country: addr.country ?? null,
+        suburb: addr.suburb ?? addr.neighbourhood ?? null,
+        latitude: lat,
+        longitude: lng,
+        language: lang,
+        summary: wikiMain?.extract ?? nearby[0]?.summary ?? null,
+        extendedHistory: article.extendedHistory,
+        sections: article.sections,
+        facts: article.facts,
+        thumbnailUrl: mainThumb,
+        wikipediaUrl: wikiMain?.content_urls?.desktop?.page ?? nearby[0]?.url ?? null,
+        weather,
+        nearbySites: dedupedNearby,
+        mythology,
+        sources: [
+          { name: "OpenStreetMap Nominatim", url: `https://www.openstreetmap.org/#map=13/${lat.toFixed(4)}/${lng.toFixed(4)}` },
+          ...wikiMain?.content_urls?.desktop?.page ? [{ name: "Wikipedia Archive", url: wikiMain.content_urls.desktop.page }] : [],
+          ...article.facts?.qid ? [{ name: `Wikidata (${article.facts.qid})`, url: `https://www.wikidata.org/wiki/${article.facts.qid}` }] : [],
+          { name: "Open-Meteo Live Telemetry", url: "https://open-meteo.com/" }
+        ],
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      setCached(key, out);
+      return out;
+    }
+  }
+  return null;
+}
+async function fetchDistrictGeometry(lat, lng) {
+  const key = `geom:${lat.toFixed(3)},${lng.toFixed(3)}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const radiusM = 300;
+  const dLat = radiusM / 111320;
+  const dLng = radiusM / (111320 * Math.max(Math.cos(lat * Math.PI / 180), 0.2));
+  const south = (lat - dLat).toFixed(5);
+  const west = (lng - dLng).toFixed(5);
+  const north = (lat + dLat).toFixed(5);
+  const east = (lng + dLng).toFixed(5);
+  const query = `[out:json][timeout:6];(way["building"](${south},${west},${north},${east});way["leisure"="park"](${south},${west},${north},${east});way["natural"="water"](${south},${west},${north},${east}););out geom 200;`;
+  const endpoints = [
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
+  ];
+  let data = null;
+  try {
+    data = await Promise.any(
+      endpoints.map(async (ep) => {
+        const res = await safeJson(ep, 4200, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: `data=${encodeURIComponent(query)}`
+        });
+        if (!res?.elements || res.elements.length === 0) {
+          throw new Error("empty");
+        }
+        return res;
+      })
+    );
+  } catch {
+    data = null;
+  }
+  const cosLat = Math.cos(lat * Math.PI / 180);
+  const project = (gLat, gLng) => [
+    Math.round((gLng - lng) * 111320 * cosLat * 10) / 10,
+    Math.round(-(gLat - lat) * 111320 * 10) / 10
+  ];
+  const buildings = [];
+  const parks = [];
+  const water = [];
+  for (const el of data?.elements ?? []) {
+    if (!el.geometry || el.geometry.length < 3) continue;
+    const pts = el.geometry.slice(0, 48).map((p) => project(p.lat, p.lon));
+    const tags = el.tags ?? {};
+    if (tags.natural === "water") {
+      water.push({ pts, height: 0.4, kind: "water", name: tags.name });
+      continue;
+    }
+    if (tags.leisure === "park") {
+      parks.push({ pts, height: 0.6, kind: "park", name: tags.name });
+      continue;
+    }
+    if (tags.building) {
+      const hStr = tags.height ? parseFloat(tags.height) : NaN;
+      const lvlStr = tags["building:levels"] ? parseFloat(tags["building:levels"]) : NaN;
+      const bType = tags.building.toLowerCase();
+      const isLandmark = bType === "cathedral" || bType === "mosque" || bType === "church" || bType === "temple" || bType === "museum" || bType === "stadium" || bType === "historic" || bType === "civic" || bType === "castle" || bType === "tower" || Boolean(tags.historic);
+      let height = 10;
+      if (Number.isFinite(hStr) && hStr > 2 && hStr < 350) {
+        height = hStr;
+      } else if (Number.isFinite(lvlStr) && lvlStr >= 1 && lvlStr < 100) {
+        height = lvlStr * 3.5;
+      } else if (isLandmark) {
+        height = 24;
+      } else if (bType === "house" || bType === "detached" || bType === "residential") {
+        height = 8.5;
+      } else if (bType === "apartments" || bType === "commercial" || bType === "office") {
+        height = 17;
+      } else {
+        height = 9 + (pts.length * 3 + Math.abs(pts[0][0])) % 12;
+      }
+      buildings.push({
+        pts,
+        height: Math.round(height * 10) / 10,
+        kind: isLandmark ? "landmark" : "building",
+        name: tags.name
+      });
+    }
+  }
+  const out = {
+    source: buildings.length >= 6 ? "osm" : "empty",
+    radiusM,
+    buildingCount: buildings.length,
+    buildings: buildings.slice(0, 210),
+    parks: parks.slice(0, 24),
+    water: water.slice(0, 16)
+  };
+  setCached(key, out, out.source === "osm" ? GEOM_TTL_MS : 5 * 60 * 1e3);
+  return out;
+}
+async function enrichMonument(title, lat, lng, lang = "en") {
+  const key = `enrich:${lang}:${title.toLowerCase()}:${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const [weather, wikiSum, mythology, nearbySites] = await Promise.all([
+    fetchLiveWeather(lat, lng),
+    fetchWikiSummary(title, lang),
+    fetchMythologyEntries(title, null, lang),
+    fetchWikiGeosearch(lat, lng, lang)
+  ]);
+  const usedLang = wikiSum?.langUsed ?? (lang || "en");
+  const article = wikiSum?.title ? await fetchWikiLongArticle(wikiSum.title, usedLang) : { extendedHistory: null, sections: [], facts: null };
+  const out = {
+    weather,
+    extendedHistory: article.extendedHistory ?? (article.sections.length > 0 ? article.sections.map((s) => `${s.heading}
+${s.content}`).join("\n\n") : null),
+    thumbnailUrl: wikiSum?.originalimage?.source ?? wikiSum?.thumbnail?.source ?? null,
+    mythology,
+    nearbySites: nearbySites.slice(0, 4)
+  };
+  setCached(key, out);
+  return out;
+}
+async function searchGlobalPlaces(rawQuery, lang = "tr") {
+  const q = rawQuery.trim().slice(0, 120);
+  if (q.length < 2) return [];
+  const key = `search:${lang}:${q.toLowerCase()}`;
+  const cached = getCached(key);
+  if (cached) return cached;
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=8&addressdetails=1&accept-language=${lang}`;
+  const hits = await safeJson(url, 4200);
+  if (!hits) return [];
+  const out = hits.map((h) => {
+    const addr = h.address ?? {};
+    return {
+      name: h.name || h.display_name.split(",")[0],
+      displayName: h.display_name,
+      district: addr.city_district ?? addr.district ?? addr.county ?? addr.town ?? addr.village ?? null,
+      city: addr.city ?? addr.municipality ?? addr.state ?? addr.province ?? null,
+      country: addr.country ?? null,
+      latitude: Number(h.lat),
+      longitude: Number(h.lon),
+      type: h.type || "place"
+    };
+  }).filter((h) => Number.isFinite(h.latitude) && Number.isFinite(h.longitude));
+  setCached(key, out);
+  return out;
+}
+
 // server/app.ts
 var SESSION_COOKIE = "heritagear_session";
 function parseLang(raw) {
@@ -11297,33 +13447,109 @@ function parseBody(schema, data) {
   }
   return res.data;
 }
-function createRateLimiter(maxRequests, windowMs) {
+var MAX_RATE_LIMIT_KEYS = 2e4;
+function createRateLimiter(maxRequests, windowMs, opts) {
   const hits = /* @__PURE__ */ new Map();
-  return (req, _res, next) => {
-    if (process.env.NODE_ENV === "test") return next();
-    const key = req.ip || "unknown";
+  const skipPaths = opts?.skipPaths;
+  const kind = opts?.kind ?? "client";
+  return (req, res, next) => {
+    if (process.env.NODE_ENV === "test" && process.env.TEST_RATE_LIMITS !== "on") return next();
+    if (skipPaths && skipPaths.has(req.path)) return next();
+    const peer = kind === "socket" ? req.socket.remoteAddress : req.ip;
+    const key = `${kind === "socket" ? "s" : "c"}:${peer || "unknown"}`;
     const now = Date.now();
     const cutoff = now - windowMs;
-    const arr = (hits.get(key) ?? []).filter((t) => t > cutoff);
+    const previous = hits.get(key) ?? [];
+    let start2 = 0;
+    while (start2 < previous.length && previous[start2] <= cutoff) start2 += 1;
+    const arr = start2 > 0 ? previous.slice(start2) : previous;
     if (arr.length >= maxRequests) {
+      hits.set(key, arr);
+      const retryAfterSec = Math.max(1, Math.ceil((arr[0] + windowMs - now) / 1e3));
+      res.setHeader("Retry-After", String(retryAfterSec));
       return next(new AppError(429, "RATE_LIMITED", "Too many requests. Please try again shortly."));
     }
     arr.push(now);
     hits.set(key, arr);
-    if (hits.size > 5e3) {
+    if (hits.size > MAX_RATE_LIMIT_KEYS) {
       for (const [k, v] of hits.entries()) {
-        if (v.every((t) => t <= cutoff)) hits.delete(k);
+        if (v.length === 0 || v[v.length - 1] <= cutoff) hits.delete(k);
+      }
+      while (hits.size > MAX_RATE_LIMIT_KEYS) {
+        const oldest = hits.keys().next().value;
+        if (oldest === void 0) break;
+        hits.delete(oldest);
       }
     }
     return next();
   };
 }
+var LOGIN_MAX_FAILURES = 8;
+var LOGIN_WINDOW_MS = 15 * 6e4;
+var LOGIN_LOCKOUT_MS = 15 * 6e4;
+var MAX_TRACKED_LOGIN_KEYS = 2e4;
+function createLoginThrottle() {
+  const failures = /* @__PURE__ */ new Map();
+  const prune = (now) => {
+    for (const [k, v] of failures.entries()) {
+      if (v.lockedUntil <= now && now - v.firstAt > LOGIN_WINDOW_MS) failures.delete(k);
+    }
+    while (failures.size > MAX_TRACKED_LOGIN_KEYS) {
+      const oldest = failures.keys().next().value;
+      if (oldest === void 0) break;
+      failures.delete(oldest);
+    }
+  };
+  return {
+    retryAfterSeconds(email) {
+      const entry = failures.get(email);
+      if (!entry) return 0;
+      const now = Date.now();
+      if (entry.lockedUntil > now) return Math.ceil((entry.lockedUntil - now) / 1e3);
+      return 0;
+    },
+    recordFailure(email) {
+      const now = Date.now();
+      const entry = failures.get(email);
+      if (!entry || now - entry.firstAt > LOGIN_WINDOW_MS) {
+        failures.delete(email);
+        failures.set(email, { count: 1, firstAt: now, lockedUntil: 0 });
+      } else {
+        entry.count += 1;
+        if (entry.count >= LOGIN_MAX_FAILURES) {
+          entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
+          entry.count = 0;
+          entry.firstAt = now;
+        }
+      }
+      if (failures.size > MAX_TRACKED_LOGIN_KEYS) prune(now);
+    },
+    clear(email) {
+      failures.delete(email);
+    },
+    prune
+  };
+}
+var MAX_SESSIONS_PER_USER = 20;
+var MAX_TOTAL_SESSIONS = 5e4;
 async function createApp(customStore) {
   const store = customStore ?? createStore();
   await store.initEnvAdmin();
   const app = express();
-  app.set("trust proxy", 1);
+  {
+    const raw = process.env.TRUST_PROXY?.trim();
+    let trust = 1;
+    if (raw !== void 0 && raw !== "") {
+      if (raw === "false" || raw === "0") trust = false;
+      else if (raw === "true") trust = true;
+      else if (/^\d+$/.test(raw)) trust = Number(raw);
+      else trust = raw;
+    }
+    app.set("trust proxy", trust);
+  }
   app.disable("x-powered-by");
+  app.set("json escape", true);
+  const allowIframeEmbed = process.env.ALLOW_IFRAME_EMBED === "true";
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -11331,6 +13557,13 @@ async function createApp(customStore) {
       frameguard: false
     })
   );
+  app.use((_req, res, next) => {
+    if (!allowIframeEmbed) {
+      res.setHeader("X-Frame-Options", "SAMEORIGIN");
+      res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    }
+    next();
+  });
   app.use(compression());
   app.use(cookieParser());
   app.use(express.json({ limit: "64kb" }));
@@ -11348,6 +13581,7 @@ async function createApp(customStore) {
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
+      res.setHeader("Vary", "Origin");
       const host = req.headers["x-forwarded-host"] || req.headers.host;
       let sameHost = false;
       try {
@@ -11360,12 +13594,42 @@ async function createApp(customStore) {
         res.setHeader("Access-Control-Allow-Credentials", "true");
         res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
         res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
+        res.setHeader("Access-Control-Max-Age", "600");
       }
     }
     if (req.method === "OPTIONS") return res.status(204).end();
-    next();
+    return next();
   });
-  app.use((req, _res, next) => {
+  const sessionByTokenHash = /* @__PURE__ */ new Map();
+  const loginThrottle = createLoginThrottle();
+  const pendingRegistrations = /* @__PURE__ */ new Set();
+  const revokeSession = (sessionId) => {
+    const sess = store.sessions.get(sessionId);
+    if (sess) sessionByTokenHash.delete(sess.tokenHash);
+    store.sessions.delete(sessionId);
+  };
+  const revokeUserSessions = (userId, exceptSessionId) => {
+    for (const [sid, sess] of store.sessions.entries()) {
+      if (sess.userId !== userId || sid === exceptSessionId) continue;
+      sessionByTokenHash.delete(sess.tokenHash);
+      store.sessions.delete(sid);
+    }
+  };
+  const maintenanceTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [sid, sess] of store.sessions.entries()) {
+      if (sess.expiresAt <= now) {
+        sessionByTokenHash.delete(sess.tokenHash);
+        store.sessions.delete(sid);
+      }
+    }
+    for (const [tid, token] of store.resetTokens.entries()) {
+      if (token.expiresAt <= now || token.usedAt) store.resetTokens.delete(tid);
+    }
+    loginThrottle.prune(now);
+  }, 5 * 6e4);
+  maintenanceTimer.unref?.();
+  app.use((req, res, next) => {
     const authHeader = req.headers.authorization;
     let rawToken;
     let viaCookie = false;
@@ -11375,19 +13639,22 @@ async function createApp(customStore) {
       rawToken = String(req.cookies[SESSION_COOKIE]);
       viaCookie = true;
     }
-    if (rawToken && rawToken.length >= 16) {
+    if (rawToken && rawToken.length >= 16 && rawToken.length <= 512) {
       const tokenHash = sha256Hex(rawToken);
-      const sess = [...store.sessions.values()].find((s) => s.tokenHash === tokenHash);
+      const sess = sessionByTokenHash.get(tokenHash);
       if (sess) {
         if (sess.expiresAt <= Date.now()) {
-          store.sessions.delete(sess.id);
+          revokeSession(sess.id);
         } else {
           const user = store.users.get(sess.userId);
           if (user) {
             req.user = user;
             req.sessionId = sess.id;
             req.authViaCookie = viaCookie;
+            res.setHeader("Cache-Control", "no-store");
             if (Date.now() - sess.lastUsedAt > 36e5) sess.lastUsedAt = Date.now();
+          } else {
+            revokeSession(sess.id);
           }
         }
       }
@@ -11423,8 +13690,17 @@ async function createApp(customStore) {
     return next();
   };
   const issueSession = (res, req, userId) => {
+    const userSessions = [...store.sessions.values()].filter((s) => s.userId === userId).sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    while (userSessions.length >= MAX_SESSIONS_PER_USER) {
+      const oldest = userSessions.shift();
+      if (oldest) revokeSession(oldest.id);
+    }
+    if (store.sessions.size >= MAX_TOTAL_SESSIONS) {
+      const oldest = [...store.sessions.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
+      if (oldest) revokeSession(oldest.id);
+    }
     const rawToken = generateOpaqueToken(32);
-    const ttlHours = Math.max(1, Number(process.env.SESSION_TTL_HOURS ?? 168));
+    const ttlHours = Math.max(1, Math.min(24 * 30, Number(process.env.SESSION_TTL_HOURS ?? 168) || 168));
     const sess = {
       id: `ses-${crypto3.randomUUID().slice(0, 12)}`,
       tokenHash: sha256Hex(rawToken),
@@ -11435,29 +13711,45 @@ async function createApp(customStore) {
       ipHash: hashIp(req.ip)
     };
     store.sessions.set(sess.id, sess);
+    sessionByTokenHash.set(sess.tokenHash, sess);
     const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
     res.setHeader(
       "Set-Cookie",
       `${SESSION_COOKIE}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; Max-Age=${ttlHours * 3600}; SameSite=${isHttps ? "None; Secure; Partitioned" : "Lax"}`
     );
+    res.setHeader("Cache-Control", "no-store");
     return rawToken;
   };
   const clearSessionCookie = (res) => {
-    res.setHeader(
-      "Set-Cookie",
+    res.setHeader("Set-Cookie", [
+      `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax`,
       `${SESSION_COOKIE}=; Path=/; HttpOnly; Max-Age=0; SameSite=None; Secure; Partitioned`
-    );
+    ]);
   };
-  const apiLimiter = createRateLimiter(300, 6e4);
-  const authLimiter = createRateLimiter(25, 15 * 6e4);
+  const apiLimiter = createRateLimiter(600, 6e4, { skipPaths: /* @__PURE__ */ new Set(["/health", "/translate"]) });
+  const apiSocketLimiter = createRateLimiter(3e3, 6e4, { kind: "socket", skipPaths: /* @__PURE__ */ new Set(["/health", "/translate"]) });
+  const translateLimiter = createRateLimiter(60, 6e4);
+  const translateSocketLimiter = createRateLimiter(300, 6e4, { kind: "socket" });
+  const authLimiter = createRateLimiter(30, 15 * 6e4);
+  const authSocketLimiter = createRateLimiter(60, 15 * 6e4, { kind: "socket" });
   const assistantLimiter = createRateLimiter(20, 6e4);
-  const submissionLimiter = createRateLimiter(12, 60 * 6e4);
+  const assistantSocketLimiter = createRateLimiter(120, 6e4, { kind: "socket" });
+  const submissionLimiter = createRateLimiter(15, 60 * 6e4);
+  const submissionSocketLimiter = createRateLimiter(60, 60 * 6e4, { kind: "socket" });
+  const quizLimiter = createRateLimiter(30, 6e4);
+  const quizSocketLimiter = createRateLimiter(120, 6e4, { kind: "socket" });
+  const devInboxEnabled = process.env.NODE_ENV !== "production" && process.env.DEV_INBOX_ENABLED === "true";
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", service: "heritage-ar-api" });
   });
   const api = express.Router();
   api.use(apiLimiter);
+  api.use(apiSocketLimiter);
   api.use(csrfGuard);
+  api.use("/auth", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
   api.get("/health", (_req, res) => {
     const publicCams = store.getPublicCameras();
     const publicLocs = [...store.locations.values()].filter((l) => !l.quarantine).length;
@@ -11492,21 +13784,27 @@ async function createApp(customStore) {
   api.get("/auth/bootstrap-status", (_req, res) => {
     res.json({ adminClaimed: store.hasAdmin() });
   });
-  api.post("/auth/admin-bootstrap", authLimiter, async (req, res, next) => {
+  let adminBootstrapInFlight = false;
+  api.post("/auth/admin-bootstrap", authLimiter, authSocketLimiter, async (req, res, next) => {
+    if (store.hasAdmin() || adminBootstrapInFlight) {
+      return next(new AppError(409, "CONFLICT", "Administrator account is already configured."));
+    }
+    adminBootstrapInFlight = true;
     try {
-      if (store.hasAdmin()) {
-        throw new AppError(409, "CONFLICT", "Administrator account is already configured.");
-      }
       const input = parseBody(adminBootstrapSchema, req.body);
       const email = input.email.toLowerCase();
       if ([...store.users.values()].some((u) => u.email === email)) {
         throw new AppError(409, "CONFLICT", "Email is already registered.");
       }
+      const passwordHash = await hashPassword(input.password);
+      if (store.hasAdmin()) {
+        throw new AppError(409, "CONFLICT", "Administrator account is already configured.");
+      }
       const id = `usr-${crypto3.randomUUID().slice(0, 10)}`;
       const user = {
         id,
         email,
-        passwordHash: await hashPassword(input.password),
+        passwordHash,
         displayName: input.displayName || "Lead Curator",
         role: "SUPER_ADMIN",
         preferredLanguage: "en",
@@ -11524,14 +13822,24 @@ async function createApp(customStore) {
         ipHash: hashIp(req.ip)
       });
       res.status(201).json({ user: store.toUserDTO(user), token });
+      return;
     } catch (err) {
-      next(err);
+      return next(err);
+    } finally {
+      adminBootstrapInFlight = false;
     }
   });
-  api.post("/auth/register", authLimiter, async (req, res, next) => {
+  api.post("/auth/register", authLimiter, authSocketLimiter, async (req, res, next) => {
+    let reservedEmail = null;
     try {
       const input = parseBody(registerSchema, req.body);
       const email = input.email.toLowerCase();
+      if (pendingRegistrations.has(email) || [...store.users.values()].some((u) => u.email === email)) {
+        throw new AppError(409, "CONFLICT", "An account with this email already exists.");
+      }
+      pendingRegistrations.add(email);
+      reservedEmail = email;
+      const passwordHash = await hashPassword(input.password);
       if ([...store.users.values()].some((u) => u.email === email)) {
         throw new AppError(409, "CONFLICT", "An account with this email already exists.");
       }
@@ -11539,7 +13847,7 @@ async function createApp(customStore) {
       const user = {
         id,
         email,
-        passwordHash: await hashPassword(input.password),
+        passwordHash,
         displayName: input.displayName || email.split("@")[0],
         role: "USER",
         preferredLanguage: input.preferredLanguage ?? "en",
@@ -11558,21 +13866,31 @@ async function createApp(customStore) {
       res.status(201).json({ user: store.toUserDTO(user), token });
     } catch (err) {
       next(err);
+    } finally {
+      if (reservedEmail) pendingRegistrations.delete(reservedEmail);
     }
   });
-  api.post("/auth/login", authLimiter, async (req, res, next) => {
+  api.post("/auth/login", authLimiter, authSocketLimiter, async (req, res, next) => {
     try {
       const input = parseBody(loginSchema, req.body);
       const email = input.email.toLowerCase();
+      const retryAfter = loginThrottle.retryAfterSeconds(email);
+      if (retryAfter > 0) {
+        res.setHeader("Retry-After", String(retryAfter));
+        throw new AppError(429, "RATE_LIMITED", "Too many failed sign-in attempts. Please try again later.");
+      }
       const user = [...store.users.values()].find((u) => u.email === email);
       if (!user) {
         await verifyDummyPassword(input.password);
+        loginThrottle.recordFailure(email);
         throw new AppError(401, "UNAUTHENTICATED", "Invalid email or password");
       }
       const ok = await verifyPassword(input.password, user.passwordHash);
       if (!ok) {
+        loginThrottle.recordFailure(email);
         throw new AppError(401, "UNAUTHENTICATED", "Invalid email or password");
       }
+      loginThrottle.clear(email);
       const token = issueSession(res, req, user.id);
       store.writeAudit({
         actorId: user.id,
@@ -11588,7 +13906,7 @@ async function createApp(customStore) {
     }
   });
   api.post("/auth/logout", (req, res) => {
-    if (req.sessionId) store.sessions.delete(req.sessionId);
+    if (req.sessionId) revokeSession(req.sessionId);
     if (req.user) {
       store.writeAudit({
         actorId: req.user.id,
@@ -11624,11 +13942,7 @@ async function createApp(customStore) {
         throw new AppError(400, "BAD_REQUEST", "Current password is incorrect.");
       }
       user.passwordHash = await hashPassword(input.newPassword);
-      for (const [id, sess] of store.sessions.entries()) {
-        if (sess.userId === user.id && id !== req.sessionId) {
-          store.sessions.delete(id);
-        }
-      }
+      revokeUserSessions(user.id, req.sessionId);
       store.writeAudit({
         actorId: user.id,
         actorEmail: user.email,
@@ -11642,7 +13956,7 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  api.post("/auth/forgot-password", authLimiter, (req, res, next) => {
+  api.post("/auth/forgot-password", authLimiter, authSocketLimiter, (req, res, next) => {
     try {
       const input = parseBody(forgotPasswordSchema, req.body);
       const email = input.email.toLowerCase();
@@ -11661,7 +13975,7 @@ async function createApp(customStore) {
           usedAt: null,
           createdAt: (/* @__PURE__ */ new Date()).toISOString()
         });
-        if (process.env.NODE_ENV !== "production") {
+        if (devInboxEnabled) {
           store.devInbox.unshift({
             id: `mail-${crypto3.randomUUID().slice(0, 8)}`,
             to: user.email,
@@ -11688,14 +14002,14 @@ async function createApp(customStore) {
     }
   });
   api.get("/auth/dev-inbox", (req, res, next) => {
-    if (process.env.NODE_ENV === "production") {
+    if (!devInboxEnabled) {
       return next(new AppError(404, "NOT_FOUND", "Not found"));
     }
     const email = typeof req.query.email === "string" ? req.query.email.toLowerCase() : void 0;
     const items = email ? store.devInbox.filter((m) => m.to === email) : store.devInbox;
     return res.json({ messages: items.slice(0, 5) });
   });
-  api.post("/auth/reset-password", authLimiter, async (req, res, next) => {
+  api.post("/auth/reset-password", authLimiter, authSocketLimiter, async (req, res, next) => {
     try {
       const input = parseBody(resetPasswordSchema, req.body);
       const tokenHash = sha256Hex(input.token);
@@ -11707,9 +14021,8 @@ async function createApp(customStore) {
       if (!user) throw new AppError(400, "BAD_REQUEST", "Invalid reset token.");
       rt.usedAt = (/* @__PURE__ */ new Date()).toISOString();
       user.passwordHash = await hashPassword(input.newPassword);
-      for (const [id, sess] of store.sessions.entries()) {
-        if (sess.userId === user.id) store.sessions.delete(id);
-      }
+      store.resetTokens.delete(rt.id);
+      revokeUserSessions(user.id);
       store.writeAudit({
         actorId: user.id,
         actorEmail: user.email,
@@ -11758,9 +14071,7 @@ async function createApp(customStore) {
         ipHash: hashIp(req.ip)
       });
       store.users.delete(user.id);
-      for (const [id, sess] of store.sessions.entries()) {
-        if (sess.userId === user.id) store.sessions.delete(id);
-      }
+      revokeUserSessions(user.id);
       for (let i = store.bookmarks.length - 1; i >= 0; i -= 1) {
         if (store.bookmarks[i].userId === user.id) store.bookmarks.splice(i, 1);
       }
@@ -11769,6 +14080,21 @@ async function createApp(customStore) {
       }
       for (const [id, s] of store.submissions.entries()) {
         if (s.userId === user.id) store.submissions.delete(id);
+      }
+      for (const [id, t] of store.resetTokens.entries()) {
+        if (t.userId === user.id) store.resetTokens.delete(id);
+      }
+      for (let i = store.quizResults.length - 1; i >= 0; i -= 1) {
+        if (store.quizResults[i].userId === user.id) store.quizResults.splice(i, 1);
+      }
+      for (let i = store.userAchievements.length - 1; i >= 0; i -= 1) {
+        if (store.userAchievements[i].userId === user.id) store.userAchievements.splice(i, 1);
+      }
+      for (let i = store.notifications.length - 1; i >= 0; i -= 1) {
+        if (store.notifications[i].userId === user.id) store.notifications.splice(i, 1);
+      }
+      for (let i = store.devInbox.length - 1; i >= 0; i -= 1) {
+        if (store.devInbox[i].to === user.email) store.devInbox.splice(i, 1);
       }
       clearSessionCookie(res);
       res.status(204).end();
@@ -11855,7 +14181,27 @@ async function createApp(customStore) {
         }
       }
     }
-    res.json({ items, total: filtered.length });
+    const missingPairs = slice.filter((loc) => !loc.thumbnailUrl).map((loc) => {
+      const wikiPart = loc.wikipediaUrl?.split("/wiki/")[1];
+      const title = wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, " ").trim() : loc.officialName.trim();
+      return { loc, title };
+    });
+    if (missingPairs.length > 0) {
+      const resolvedThumbs = await resolveWikiThumbnailsBatch(
+        missingPairs.map((p) => p.title),
+        "en"
+      );
+      for (let i = 0; i < slice.length; i += 1) {
+        if (items[i].thumbnailUrl) continue;
+        const pair = missingPairs.find((p) => p.loc.id === slice[i].id);
+        const url = pair ? resolvedThumbs.get(pair.title) ?? null : null;
+        if (url) {
+          slice[i].thumbnailUrl = url;
+          items[i] = { ...items[i], thumbnailUrl: url };
+        }
+      }
+    }
+    res.json({ items: dedupeThumbnails(items), total: filtered.length });
   });
   api.get("/locations/:id", async (req, res, next) => {
     const loc = store.findLocationByKey(String(req.params.id));
@@ -11891,12 +14237,33 @@ async function createApp(customStore) {
     const radiusKm = Math.min(50, Math.max(0.2, Number(req.query.radiusKm ?? CAMERA_NEARBY_RADIUS_KM)));
     return res.json(store.getNearbyCameras(loc.latitude, loc.longitude, radiusKm));
   });
-  api.get("/cameras", (req, res) => {
+  const extractCameraWikiTitle = (cam) => {
+    if (cam.locationId) {
+      const loc = store.findLocationByKey(cam.locationId);
+      if (loc) {
+        const wikiPart = loc.wikipediaUrl?.split("/wiki/")[1];
+        return wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, " ").trim() : loc.officialName.trim();
+      }
+    }
+    const dashParts = cam.name.split("\u2014").map((s) => s.trim()).filter(Boolean);
+    const rawPart = dashParts.length >= 2 ? dashParts[1] : dashParts[0] || cam.name;
+    return rawPart.split("&")[0].split("/")[0].replace(/\s+/g, " ").trim();
+  };
+  api.get("/cameras", async (req, res) => {
     const category = typeof req.query.category === "string" && req.query.category ? req.query.category : void 0;
-    const cameras = store.getPublicCameras(category);
+    const rawCameras = store.getPublicCameras(category);
+    const titles = rawCameras.map((c) => extractCameraWikiTitle(c));
+    const thumbMap = await resolveWikiThumbnailsBatch(titles, "en");
+    const enriched = dedupeThumbnails(
+      rawCameras.map((cam, idx) => {
+        const loc = cam.locationId ? store.findLocationByKey(cam.locationId) : null;
+        const resolved = thumbMap.get(titles[idx]) ?? loc?.thumbnailUrl ?? null;
+        return { ...cam, thumbnailUrl: resolved };
+      })
+    );
     res.json({
-      cameras,
-      total: cameras.length,
+      cameras: enriched,
+      total: enriched.length,
       policy: "Only active, publisher-authorized, non-offline public camera portals are listed."
     });
   });
@@ -11991,13 +14358,22 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  api.get("/world/provinces", (req, res) => {
+  api.get("/world/provinces", async (req, res) => {
     const region = typeof req.query.region === "string" ? req.query.region.trim() : void 0;
     const countryCode = typeof req.query.country === "string" ? req.query.country.trim().toUpperCase() : void 0;
     const q = typeof req.query.q === "string" ? req.query.q.trim() : void 0;
     const limit = Number(req.query.limit) || 120;
     const offset = Number(req.query.offset) || 0;
-    res.json(listAllGlobalProvinces({ region, countryCode, q, limit, offset }));
+    const page = listAllGlobalProvinces({ region, countryCode, q, limit, offset });
+    const titleQueries = page.items.flatMap((st) => [st.name.trim(), `${st.name.trim()}, ${st.countryName.trim()}`]);
+    const thumbMap = await resolveWikiThumbnailsBatch(titleQueries, "en");
+    const enrichedItems = dedupeThumbnails(
+      page.items.map((st) => ({
+        ...st,
+        thumbnailUrl: thumbMap.get(`${st.name.trim()}, ${st.countryName.trim()}`) ?? thumbMap.get(st.name.trim()) ?? null
+      }))
+    );
+    res.json({ ...page, items: enrichedItems });
   });
   api.get("/world/cities", (req, res) => {
     const countryCode = typeof req.query.country === "string" ? req.query.country.trim() : void 0;
@@ -12077,12 +14453,13 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  const handleSummary = (_req, res) => {
+  const handleSummary = async (_req, res) => {
     const dir = getGlobalDirectoryStats();
     const civs = getChronosCivilizations({ limit: 1 });
     const epochs = listChronosEpochs();
     const publicCameras = store.getPublicCameras().length;
     const locationsCount = [...store.locations.values()].filter((l) => !l.quarantine).length;
+    const hubThumbs = await resolveHubThumbnails();
     res.json({
       figures: getFiguresTotalCount(),
       civilizations: civs.total,
@@ -12091,7 +14468,10 @@ async function createApp(customStore) {
       cameras: publicCameras,
       countries: dir.countries,
       states: dir.states,
-      districts: dir.cities
+      districts: dir.cities,
+      moduleThumbs: hubThumbs.moduleThumbs,
+      categoryThumbs: hubThumbs.categoryThumbs,
+      topicThumbs: hubThumbs.topicThumbs
     });
   };
   api.get("/atlas/summary", handleSummary);
@@ -12105,18 +14485,36 @@ async function createApp(customStore) {
     const n = Number(m[1]);
     return /\b(BCE|BC)\b/i.test(text) ? -n : n;
   };
-  api.get("/atlas/epochs", (_req, res) => {
+  const EPOCH_COVER_TITLES = {
+    ancient: "G\xF6bekli Tepe",
+    classical: "Parthenon",
+    medieval: "Alhambra",
+    early_modern: "Florence Cathedral",
+    industrial: "Eiffel Tower",
+    modern: "Apollo 8"
+  };
+  api.get("/atlas/epochs", async (_req, res) => {
     const epochs = listChronosEpochs();
-    const enriched = epochs.map((ep) => {
-      const figures = getChronosFigures({ epoch: ep.id, limit: 1 }).total;
-      const civilizations = getChronosCivilizations({ epoch: ep.id, limit: 1 }).total;
-      const monuments = [...store.locations.values()].filter((loc) => {
-        if (loc.quarantine) return false;
-        const yr = parseMonumentYear(loc);
-        return yr !== null && yr >= ep.startYear && yr <= ep.endYear;
-      }).length;
-      return { ...ep, figuresCount: figures, civilizationsCount: civilizations, monumentsCount: monuments };
-    });
+    const thumbMap = await resolveWikiThumbnailsBatch(Object.values(EPOCH_COVER_TITLES), "en");
+    const enriched = dedupeThumbnails(
+      epochs.map((ep) => {
+        const figures = getChronosFigures({ epoch: ep.id, limit: 1 }).total;
+        const civilizations = getChronosCivilizations({ epoch: ep.id, limit: 1 }).total;
+        const monuments = [...store.locations.values()].filter((loc) => {
+          if (loc.quarantine) return false;
+          const yr = parseMonumentYear(loc);
+          return yr !== null && yr >= ep.startYear && yr <= ep.endYear;
+        }).length;
+        const wikiTitle = EPOCH_COVER_TITLES[ep.id];
+        return {
+          ...ep,
+          figuresCount: figures,
+          civilizationsCount: civilizations,
+          monumentsCount: monuments,
+          thumbnailUrl: wikiTitle ? thumbMap.get(wikiTitle) ?? null : null
+        };
+      })
+    );
     res.json({ epochs: enriched });
   });
   const TOPIC_CATEGORY_QUERIES = {
@@ -12147,31 +14545,80 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  const handleFigures = (req, res) => {
+  const handleFigures = async (req, res) => {
     const q = typeof req.query.q === "string" ? req.query.q : void 0;
     const region = typeof req.query.region === "string" ? req.query.region : void 0;
     const role = typeof req.query.role === "string" ? req.query.role : void 0;
     const epoch = typeof req.query.epoch === "string" ? req.query.epoch : void 0;
     const limit = Number(req.query.limit) || 60;
     const offset = Number(req.query.offset) || 0;
-    res.json(getChronosFigures({ q, region, role, epoch, limit, offset }));
+    const data = getChronosFigures({ q, region, role, epoch, limit, offset });
+    const thumbMap = await resolveWikiThumbnailsBatch(
+      data.items.slice(0, 120).map((f) => (f.wikiTitle || f.name).trim()),
+      "en"
+    );
+    res.json({
+      ...data,
+      items: dedupeThumbnails(
+        data.items.map((f) => ({
+          ...f,
+          thumbnailUrl: f.thumbnailUrl ?? thumbMap.get((f.wikiTitle || f.name).trim()) ?? null
+        }))
+      )
+    });
   };
   api.get("/figures", handleFigures);
   api.get("/chronos/figures", handleFigures);
-  const handleCivilizations = (req, res) => {
+  const handleCivilizations = async (req, res) => {
     const q = typeof req.query.q === "string" ? req.query.q : void 0;
     const region = typeof req.query.region === "string" ? req.query.region : void 0;
     const epoch = typeof req.query.epoch === "string" ? req.query.epoch : void 0;
     const limit = Number(req.query.limit) || 300;
     const offset = Number(req.query.offset) || 0;
-    res.json(getChronosCivilizations({ q, region, epoch, limit, offset }));
+    const data = getChronosCivilizations({ q, region, epoch, limit, offset });
+    const thumbMap = await resolveWikiThumbnailsBatch(
+      data.items.slice(0, 120).map((c) => (c.wikiTitle || c.name).trim()),
+      "en"
+    );
+    res.json({
+      ...data,
+      items: dedupeThumbnails(
+        data.items.map((c) => ({
+          ...c,
+          thumbnailUrl: c.thumbnailUrl ?? thumbMap.get((c.wikiTitle || c.name).trim()) ?? null
+        }))
+      )
+    });
   };
   api.get("/civilizations", handleCivilizations);
   api.get("/chronos/civilizations", handleCivilizations);
-  const handleTimeline = (req, res) => {
+  const handleTimeline = async (req, res) => {
     const yearParam = Number(req.query.year);
     const year = Number.isFinite(yearParam) ? yearParam : 1453;
-    res.json(getTimelineSnapshot(year));
+    const snap = getTimelineSnapshot(year);
+    const titles = [
+      ...snap.civilizations.slice(0, 50).map((c) => (c.wikiTitle || c.name).trim()),
+      ...snap.figures.slice(0, 50).map((f) => (f.wikiTitle || f.name).trim())
+    ];
+    const thumbMap = await resolveWikiThumbnailsBatch(titles, "en");
+    const sharedUsed = /* @__PURE__ */ new Set();
+    res.json({
+      ...snap,
+      civilizations: dedupeThumbnails(
+        snap.civilizations.map((c) => ({
+          ...c,
+          thumbnailUrl: c.thumbnailUrl ?? thumbMap.get((c.wikiTitle || c.name).trim()) ?? null
+        })),
+        sharedUsed
+      ),
+      figures: dedupeThumbnails(
+        snap.figures.map((f) => ({
+          ...f,
+          thumbnailUrl: f.thumbnailUrl ?? thumbMap.get((f.wikiTitle || f.name).trim()) ?? null
+        })),
+        sharedUsed
+      )
+    });
   };
   api.get("/timeline", handleTimeline);
   api.get("/chronos/timeline", handleTimeline);
@@ -12214,6 +14661,35 @@ async function createApp(customStore) {
       next(err);
     }
   });
+  api.post("/translate", translateLimiter, translateSocketLimiter, async (req, res, next) => {
+    try {
+      const body = req.body;
+      const targetLang = parseLang(body?.targetLang);
+      const rawTexts = Array.isArray(body?.texts) ? body.texts : [];
+      const texts = rawTexts.filter((x) => typeof x === "string").map((x) => x.trim()).filter((x) => x.length > 0 && x.length <= 2e3).slice(0, 40);
+      if (texts.length === 0) {
+        res.json({ translations: {}, missing: [] });
+        return;
+      }
+      const result = await translateTextsBatch(texts, targetLang);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+  api.get("/subject-essay", async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+      if (q.length < 2 || q.length > 140) {
+        throw new AppError(400, "BAD_REQUEST", "Query parameter q must be between 2 and 140 characters.");
+      }
+      const lang = parseLang(req.query.lang);
+      const article = await getLocalizedWikiArticle(q, lang);
+      res.json({ article });
+    } catch (err) {
+      next(err);
+    }
+  });
   const handleNews = async (req, res, next) => {
     try {
       const q = typeof req.query.q === "string" ? req.query.q : void 0;
@@ -12242,7 +14718,13 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  api.post("/assistant/ask", assistantLimiter, async (req, res, next) => {
+  api.get("/assistant/models", (_req, res) => {
+    res.json({
+      models: listAvailableAiModels(),
+      groundedDate: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)
+    });
+  });
+  api.post("/assistant/ask", assistantLimiter, assistantSocketLimiter, async (req, res, next) => {
     try {
       const input = parseBody(assistantAskSchema, req.body);
       const answer = await askAssistant(store, input);
@@ -12251,8 +14733,60 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  api.get("/quests", (req, res) => {
-    res.json({ quests: store.getQuestsForUser(req.user?.id) });
+  api.get("/websites/thumbs", async (_req, res, next) => {
+    try {
+      const thumbs = await resolveWebsitePhotorealisticThumbs();
+      res.json({ thumbs });
+    } catch (err) {
+      next(err);
+    }
+  });
+  api.get("/media/photo", async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+      if (q.length < 2 || q.length > 120) {
+        throw new AppError(400, "BAD_REQUEST", "Query parameter q must be between 2 and 120 characters.");
+      }
+      const url = await searchWikimediaCommonsPhoto(q);
+      res.json({ url });
+    } catch (err) {
+      next(err);
+    }
+  });
+  api.get("/quests", async (req, res) => {
+    const rawQuests = store.getQuestsForUser(req.user?.id);
+    const stepLocTitles = [];
+    for (const qst of rawQuests) {
+      for (const st of qst.steps) {
+        if (!st.locationSlug) continue;
+        const loc = store.findLocationByKey(st.locationSlug);
+        if (loc && !loc.thumbnailUrl) {
+          const wikiPart = loc.wikipediaUrl?.split("/wiki/")[1];
+          stepLocTitles.push(wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, " ").trim() : loc.officialName.trim());
+        }
+      }
+    }
+    const thumbMap = await resolveWikiThumbnailsBatch(stepLocTitles, "en");
+    const usedQuestQuizUrls = /* @__PURE__ */ new Set();
+    const enriched = dedupeThumbnails(
+      rawQuests.map((qst) => {
+        for (const st of qst.steps) {
+          if (!st.locationSlug) continue;
+          const loc = store.findLocationByKey(st.locationSlug);
+          if (!loc) continue;
+          const wikiPart = loc.wikipediaUrl?.split("/wiki/")[1];
+          const title = wikiPart ? decodeURIComponent(wikiPart).replace(/_/g, " ").trim() : loc.officialName.trim();
+          const url = loc.thumbnailUrl ?? thumbMap.get(title) ?? null;
+          if (url && !usedQuestQuizUrls.has(url)) {
+            if (!loc.thumbnailUrl) loc.thumbnailUrl = url;
+            return { ...qst, thumbnailUrl: url };
+          }
+        }
+        return { ...qst, thumbnailUrl: null };
+      }),
+      usedQuestQuizUrls
+    );
+    res.json({ quests: enriched });
   });
   api.post("/quests/:id/progress", requireAuth, (req, res, next) => {
     try {
@@ -12299,16 +14833,28 @@ async function createApp(customStore) {
       next(err);
     }
   });
-  api.get("/quizzes", (_req, res) => {
-    res.json({
-      quizzes: [...store.quizzes.values()].map((q) => ({
-        id: q.id,
-        title: q.title,
-        description: q.description,
-        questionCount: q.questions.length,
-        locationSlug: q.locationSlug
-      }))
-    });
+  const QUIZ_COVER_TITLES = {
+    "qz-byzantine": "Basilica Cistern",
+    "qz-ottoman": "Topkapi Palace",
+    "qz-thrace-aegean": "Library of Celsus",
+    "qz-governance": "World Heritage Site"
+  };
+  api.get("/quizzes", async (_req, res) => {
+    const thumbMap = await resolveWikiThumbnailsBatch(Object.values(QUIZ_COVER_TITLES), "en");
+    const enriched = dedupeThumbnails(
+      [...store.quizzes.values()].map((q) => {
+        const title = QUIZ_COVER_TITLES[q.id];
+        return {
+          id: q.id,
+          title: q.title,
+          description: q.description,
+          questionCount: q.questions.length,
+          locationSlug: q.locationSlug,
+          thumbnailUrl: title ? thumbMap.get(title) ?? null : null
+        };
+      })
+    );
+    res.json({ quizzes: enriched });
   });
   api.get("/quizzes/:id", (req, res, next) => {
     const q = store.quizzes.get(String(req.params.id));
@@ -12326,7 +14872,7 @@ async function createApp(customStore) {
       }))
     });
   });
-  api.post("/quizzes/:id/submit", (req, res, next) => {
+  api.post("/quizzes/:id/submit", quizLimiter, quizSocketLimiter, (req, res, next) => {
     try {
       const q = store.quizzes.get(String(req.params.id));
       if (!q) throw new AppError(404, "NOT_FOUND", "Quiz not found.");
@@ -12360,6 +14906,9 @@ async function createApp(customStore) {
           answers,
           completedAt: (/* @__PURE__ */ new Date()).toISOString()
         });
+        if (store.quizResults.length > 2e4) {
+          store.quizResults.splice(0, store.quizResults.length - 2e4);
+        }
         store.evaluateAchievements(req.user.id);
       }
       res.json({ quizId: q.id, score, total: q.questions.length, review });
@@ -12427,11 +14976,20 @@ async function createApp(customStore) {
     store.bookmarks.splice(idx, 1);
     return res.status(204).end();
   });
-  api.post("/submissions", requireAuth, submissionLimiter, (req, res, next) => {
+  api.post("/submissions", requireAuth, submissionLimiter, submissionSocketLimiter, (req, res, next) => {
     try {
       const input = parseBody(submissionCreateSchema, req.body);
       if (input.locationId && !store.findLocationByKey(input.locationId)) {
         throw new AppError(400, "BAD_REQUEST", "Referenced location does not exist.");
+      }
+      const pendingForUser = [...store.submissions.values()].filter(
+        (s) => s.userId === req.user.id && s.status === "PENDING"
+      ).length;
+      if (pendingForUser >= 25) {
+        throw new AppError(429, "RATE_LIMITED", "You already have 25 submissions awaiting review.");
+      }
+      if (store.submissions.size >= 1e4) {
+        throw new AppError(429, "RATE_LIMITED", "Submission queue is currently full. Please try again later.");
       }
       const id = `sub-${crypto3.randomUUID().slice(0, 10)}`;
       const loc = input.locationId ? store.findLocationByKey(input.locationId) : void 0;
@@ -12472,6 +15030,10 @@ async function createApp(customStore) {
     res.json({ submissions: items });
   });
   const admin = express.Router();
+  admin.use((_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
   admin.use(requireRole(ADMIN_ROLES));
   admin.get("/stats", (_req, res) => {
     const locs = [...store.locations.values()];
@@ -12991,6 +15553,12 @@ async function createApp(customStore) {
     if (!ROLES.includes(nextRole)) {
       return next(new AppError(400, "BAD_REQUEST", "Invalid role."));
     }
+    if (target.role === "SUPER_ADMIN" && nextRole !== "SUPER_ADMIN") {
+      const superAdmins = [...store.users.values()].filter((u) => u.role === "SUPER_ADMIN").length;
+      if (superAdmins <= 1) {
+        return next(new AppError(400, "BAD_REQUEST", "Cannot demote the last remaining SUPER_ADMIN."));
+      }
+    }
     target.role = nextRole;
     store.writeAudit({
       actorId: req.user.id,
@@ -13035,6 +15603,14 @@ async function createApp(customStore) {
         }
       });
     }
+    if (err && typeof err === "object" && "status" in err) {
+      const status = Number(err.status);
+      if (Number.isInteger(status) && status >= 400 && status < 500) {
+        const code = status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" : "BAD_REQUEST";
+        const message = status === 413 ? "Request body is too large (maximum 64 KB)." : status === 415 ? "Unsupported request encoding or content type." : "Invalid request.";
+        return res.status(status).json({ error: { code, message } });
+      }
+    }
     console.error("[HeritageAR] Unexpected server error:", err instanceof Error ? err.message : "unknown");
     return res.status(500).json({
       error: {
@@ -13073,9 +15649,15 @@ async function start() {
       return next();
     });
   }
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`HeritageAR listening on http://${host}:${port} (${isProd ? "production" : "development"})`);
   });
+  server.headersTimeout = 2e4;
+  server.requestTimeout = 3e4;
+  server.keepAliveTimeout = 5e3;
+  server.maxHeadersCount = 100;
+  server.setTimeout(6e4);
+  server.maxRequestsPerSocket = 1e3;
 }
 start().catch((err) => {
   console.error("Failed to start HeritageAR server:", err);

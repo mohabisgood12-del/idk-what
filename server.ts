@@ -32,9 +32,16 @@ async function start() {
     });
   }
 
-  app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`HeritageAR listening on http://${host}:${port} (${isProd ? 'production' : 'development'})`);
   });
+  // Slowloris / connection-exhaustion hardening (Node defaults are much more permissive).
+  server.headersTimeout = 20_000; // must be <= requestTimeout
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxHeadersCount = 100;
+  server.setTimeout(60_000);
+  server.maxRequestsPerSocket = 1_000;
 }
 
 start().catch((err) => {

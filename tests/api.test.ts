@@ -136,6 +136,16 @@ test('HeritageAR API & security hardening suite', async (t) => {
     });
     assert.equal(bootAgain.status, 409);
 
+    // The last remaining SUPER_ADMIN can never be demoted (prevents platform lockout)
+    const bootstrapUser = [...store.users.values()].find((u) => u.email === 'admin@test.local')!;
+    const demoteRes = await fetch(`${baseUrl}/api/v1/admin/users/${bootstrapUser.id}/role`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ role: 'USER' }),
+    });
+    assert.equal(demoteRes.status, 400);
+    assert.equal([...store.users.values()].find((u) => u.id === bootstrapUser.id)?.role, 'SUPER_ADMIN');
+
     // Reject creating camera directly as AUTHORIZED
     const badCam = await fetch(`${baseUrl}/api/v1/admin/cameras`, {
       method: 'POST',
@@ -248,5 +258,148 @@ test('HeritageAR API & security hardening suite', async (t) => {
     assert.equal(res.status, 400);
     const data = (await res.json()) as { error: { code: string } };
     assert.equal(data.error.code, 'BAD_REQUEST');
+  });
+
+  await t.test('dev reset-token inbox is closed unless DEV_INBOX_ENABLED=true', async () => {
+    const res = await fetch(`${baseUrl}/api/v1/auth/dev-inbox?email=admin@test.local`);
+    assert.equal(res.status, 404);
+    // A reset request must not capture the raw token anywhere when the inbox is disabled.
+    const forgot = await fetch(`${baseUrl}/api/v1/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@test.local' }),
+    });
+    assert.equal(forgot.status, 202);
+    assert.equal(store.devInbox.length, 0);
+  });
+
+  await t.test('logout revokes the session token immediately', async () => {
+    const reg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'logout@test.local', password: 'LogoutPassword123!' }),
+    });
+    const { token } = (await reg.json()) as { token: string };
+    const meBefore = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(meBefore.status, 200);
+    const out = await fetch(`${baseUrl}/api/v1/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(out.status, 204);
+    const meAfter = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(meAfter.status, 401);
+  });
+
+  await t.test('account deletion purges personal data (quiz results, achievements, notifications)', async () => {
+    const reg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'gdpr@test.local', password: 'GdprPassword123!' }),
+    });
+    const { token, user } = (await reg.json()) as { token: string; user: { id: string } };
+    const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    // Generate a quiz result, bookmark (achievement + notification) for this user.
+    const quiz = (await (await fetch(`${baseUrl}/api/v1/quizzes/qz-byzantine`)).json()) as { questionCount: number };
+    await fetch(`${baseUrl}/api/v1/quizzes/qz-byzantine/submit`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ answers: Array.from({ length: quiz.questionCount }, () => 0) }),
+    });
+    await fetch(`${baseUrl}/api/v1/me/bookmarks`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ locationId: 'loc-hagia-sophia' }),
+    });
+    assert.ok(store.quizResults.some((r) => r.userId === user.id));
+    assert.ok(store.userAchievements.some((a) => a.userId === user.id));
+    assert.ok(store.notifications.some((n) => n.userId === user.id));
+
+    const del = await fetch(`${baseUrl}/api/v1/auth/account`, {
+      method: 'DELETE',
+      headers: auth,
+      body: JSON.stringify({ password: 'GdprPassword123!' }),
+    });
+    assert.equal(del.status, 204);
+    assert.ok(!store.quizResults.some((r) => r.userId === user.id));
+    assert.ok(!store.userAchievements.some((a) => a.userId === user.id));
+    assert.ok(!store.notifications.some((n) => n.userId === user.id));
+    assert.ok(!store.bookmarks.some((b) => b.userId === user.id));
+  });
+
+  await t.test('login lockout throttles distributed guessing per account', async () => {
+    const reg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'lockme@test.local', password: 'LockedPassword123!' }),
+    });
+    assert.equal(reg.status, 201);
+    for (let i = 0; i < 8; i += 1) {
+      const bad = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `203.0.113.${i + 1}` },
+        body: JSON.stringify({ email: 'lockme@test.local', password: 'WrongPassword123!' }),
+      });
+      assert.equal(bad.status, 401);
+    }
+    // 9th attempt is locked even with the *correct* password, regardless of source IP.
+    const locked = await fetch(`${baseUrl}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.200' },
+      body: JSON.stringify({ email: 'lockme@test.local', password: 'LockedPassword123!' }),
+    });
+    assert.equal(locked.status, 429);
+    assert.ok(Number(locked.headers.get('retry-after')) > 0);
+  });
+
+  await t.test('concurrent admin bootstrap race lets exactly one caller win', async () => {
+    const fresh = await startTestServer();
+    try {
+      const attempts = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+          fetch(`${fresh.baseUrl}/api/v1/auth/admin-bootstrap`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: `race${i}@test.local`, password: 'RacePassword123!' }),
+          }),
+        ),
+      );
+      const statuses = attempts.map((r) => r.status).sort();
+      assert.equal(statuses.filter((s) => s === 201).length, 1, `Expected exactly one 201, got ${statuses}`);
+      assert.equal(statuses.filter((s) => s === 409).length, 5, `Expected five 409s, got ${statuses}`);
+      const admins = [...fresh.store.users.values()].filter((u) => u.role === 'SUPER_ADMIN');
+      assert.equal(admins.length, 1);
+      assert.ok(fresh.store.sessions.size === 1);
+    } finally {
+      fresh.server.close();
+    }
+  });
+
+  await t.test('rate limits cannot be bypassed by spoofing X-Forwarded-For, and 429s include Retry-After', async () => {
+    const prev = process.env.TEST_RATE_LIMITS;
+    process.env.TEST_RATE_LIMITS = 'on';
+    const limited = await startTestServer();
+    try {
+      let lastStatus = 0;
+      let retryAfter: string | null = null;
+      for (let i = 0; i < 65; i += 1) {
+        const res = await fetch(`${limited.baseUrl}/api/v1/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `198.51.100.${i + 1}` },
+          body: JSON.stringify({ email: 'nobody@test.local', password: 'whatever' }),
+        });
+        lastStatus = res.status;
+        if (res.status === 429) {
+          retryAfter = res.headers.get('retry-after');
+          break;
+        }
+      }
+      assert.equal(lastStatus, 429, 'socket-level limiter must trigger even when X-Forwarded-For rotates');
+      assert.ok(retryAfter && Number(retryAfter) > 0, 'Retry-After header must be present on 429');
+    } finally {
+      limited.server.close();
+      if (prev === undefined) delete process.env.TEST_RATE_LIMITS;
+      else process.env.TEST_RATE_LIMITS = prev;
+    }
   });
 });
