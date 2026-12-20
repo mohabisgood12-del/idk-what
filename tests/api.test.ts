@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../server/app.ts';
@@ -569,6 +570,139 @@ test('HeritageAR API & security hardening suite', async (t) => {
       persistence2.stop();
     } finally {
       mock.close();
+    }
+  });
+
+  await t.test('Google Sign-In creates, links and authenticates users via verified ID tokens', async () => {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-kid-1', alg: 'RS256', use: 'sig' };
+    const clientId = 'test-web-client.apps.googleusercontent.com';
+    const prevClientId = process.env.GOOGLE_CLIENT_ID;
+    process.env.GOOGLE_CLIENT_ID = clientId;
+
+    const realFetch = globalThis.fetch;
+    const jwksUrl = 'https://www.googleapis.com/oauth2/v3/certs';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === jwksUrl) {
+        return new Response(JSON.stringify({ keys: [jwk] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    const makeToken = (claims: Record<string, unknown>, opts?: { key?: crypto.KeyObject; kid?: string }) => {
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: opts?.kid ?? 'test-kid-1' })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(`${header}.${payload}`), opts?.key ?? privateKey).toString('base64url');
+      return `${header}.${payload}.${sig}`;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const baseClaims = {
+      iss: 'https://accounts.google.com',
+      aud: clientId,
+      iat: nowSec,
+      exp: nowSec + 600,
+      sub: 'google-sub-1234567890',
+      email: 'googler@test.local',
+      email_verified: true,
+      name: 'Google Explorer',
+      picture: 'https://lh3.googleusercontent.com/a/test',
+    };
+
+    const google = await startTestServer();
+    try {
+      const status = await fetch(`${google.baseUrl}/api/v1/auth/google/status`);
+      assert.deepEqual(await status.json(), { enabled: true });
+
+      // First sign-in creates the account and persists it in the store (mirrored to Supabase when configured).
+      const first = await fetch(`${google.baseUrl}/api/v1/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: makeToken(baseClaims) }),
+      });
+      assert.equal(first.status, 201);
+      const firstBody = (await first.json()) as { user: { id: string; email: string; role: string; hasPassword: boolean; avatarUrl: string }; token: string };
+      assert.equal(firstBody.user.email, 'googler@test.local');
+      assert.equal(firstBody.user.role, 'USER');
+      assert.equal(firstBody.user.hasPassword, false);
+      assert.equal(firstBody.user.avatarUrl, baseClaims.picture);
+      const stored = google.store.users.get(firstBody.user.id)!;
+      assert.equal(stored.googleSub, 'google-sub-1234567890');
+
+      // Returned session token works against the API.
+      const me = await fetch(`${google.baseUrl}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${firstBody.token}` } });
+      assert.equal(me.status, 200);
+
+      // Second sign-in returns the same account and does not create a duplicate.
+      const usersBefore = google.store.users.size;
+      const second = await fetch(`${google.baseUrl}/api/v1/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: makeToken({ ...baseClaims, name: 'Renamed On Google' }) }),
+      });
+      assert.equal(second.status, 200);
+      const secondBody = (await second.json()) as { user: { id: string } };
+      assert.equal(secondBody.user.id, firstBody.user.id);
+      assert.equal(google.store.users.size, usersBefore);
+
+      // Password signup with the same email is linked, not duplicated.
+      const pw = await fetch(`${google.baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'linkme@test.local', password: 'LinkMePassword123!' }),
+      });
+      const pwBody = (await pw.json()) as { user: { id: string } };
+      const linked = await fetch(`${google.baseUrl}/api/v1/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: makeToken({ ...baseClaims, sub: 'google-sub-linkme', email: 'linkme@test.local' }) }),
+      });
+      assert.equal(linked.status, 200);
+      const linkedBody = (await linked.json()) as { user: { id: string; hasPassword: boolean } };
+      assert.equal(linkedBody.user.id, pwBody.user.id);
+      assert.equal(linkedBody.user.hasPassword, true);
+      assert.equal(google.store.users.get(pwBody.user.id)?.googleSub, 'google-sub-linkme');
+
+      // Forged signature, wrong audience, expired token and wrong issuer are all rejected.
+      const otherKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+      const badTokens = [
+        makeToken(baseClaims, { key: otherKey }),
+        makeToken({ ...baseClaims, aud: 'someone-elses-client-id' }),
+        makeToken({ ...baseClaims, exp: nowSec - 3600 }),
+        makeToken({ ...baseClaims, iss: 'https://evil.example' }),
+        makeToken({ ...baseClaims, email_verified: false }),
+        makeToken(baseClaims, { kid: 'unknown-kid' }),
+      ];
+      for (const idToken of badTokens) {
+        const res = await fetch(`${google.baseUrl}/api/v1/auth/google`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        });
+        assert.equal(res.status, 401, `Expected 401 for tampered Google token, got ${res.status}`);
+      }
+    } finally {
+      google.server.close();
+      await new Promise((r) => google.server.once('close', r));
+      globalThis.fetch = realFetch;
+      if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+      else process.env.GOOGLE_CLIENT_ID = prevClientId;
+    }
+
+    // When no client ID is configured the endpoint reports it clearly.
+    const unconfigured = await startTestServer();
+    try {
+      const res = await fetch(`${unconfigured.baseUrl}/api/v1/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: 'x'.repeat(40) }),
+      });
+      assert.equal(res.status, 503);
+      const data = (await res.json()) as { error: { code: string } };
+      assert.equal(data.error.code, 'GOOGLE_AUTH_NOT_CONFIGURED');
+    } finally {
+      unconfigured.server.close();
+      await new Promise((r) => unconfigured.server.once('close', r));
     }
   });
 });

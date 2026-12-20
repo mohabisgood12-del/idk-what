@@ -10,6 +10,7 @@
 // the request path: persistence failures are logged and retried, never surfaced to clients.
 import type {
   AppStore,
+  StoredAppState,
   StoredAuditLog,
   StoredBookmark,
   StoredNotification,
@@ -68,7 +69,11 @@ function buildCollections(): Collection[] {
             role: str(r.role) as StoredUser['role'],
             preferredLanguage: str(r.preferred_language) as StoredUser['preferredLanguage'],
             createdAt: str(r.created_at),
+            googleSub: optStr(r.google_sub),
+            avatarUrl: optStr(r.avatar_url),
           };
+          // password_hash shapes without scrypt$ are Google-only accounts.
+          if (!user.passwordHash.startsWith('scrypt$')) user.hasPassword = false;
           store.users.set(user.id, user);
         }
       },
@@ -85,6 +90,8 @@ function buildCollections(): Collection[] {
               role: u.role,
               preferred_language: u.preferredLanguage,
               created_at: u.createdAt,
+              google_sub: u.googleSub ?? null,
+              avatar_url: u.avatarUrl ?? null,
             },
           });
         }
@@ -424,6 +431,45 @@ function buildCollections(): Collection[] {
       },
     },
     {
+      table: 'app_user_states',
+      conflict: 'user_id',
+      orderBy: 'user_id.asc',
+      deleteColumn: 'user_id',
+      load: (rows, store) => {
+        for (const r of rows) {
+          const userId = str(r.user_id);
+          if (!store.users.has(userId)) continue;
+          store.appStates.set(userId, {
+            userId,
+            visitedSlugs: Array.isArray(r.visited_slugs) ? (r.visited_slugs as string[]) : [],
+            completedSteps: Array.isArray(r.completed_steps) ? (r.completed_steps as string[]) : [],
+            quizScores: (r.quiz_scores && typeof r.quiz_scores === 'object' ? r.quiz_scores : {}) as Record<string, number>,
+            savedNewsIds: Array.isArray(r.saved_news_ids) ? (r.saved_news_ids as string[]) : [],
+            submissions: Array.isArray(r.submissions) ? (r.submissions as StoredAppState['submissions']) : [],
+            updatedAt: str(r.updated_at),
+          });
+        }
+      },
+      snapshot: (store) => {
+        const snap: Snapshot = new Map();
+        for (const [userId, s] of store.appStates) {
+          snap.set(userId, {
+            keyValue: userId,
+            row: {
+              user_id: userId,
+              visited_slugs: s.visitedSlugs,
+              completed_steps: s.completedSteps,
+              quiz_scores: s.quizScores,
+              saved_news_ids: s.savedNewsIds,
+              submissions: s.submissions,
+              updated_at: s.updatedAt,
+            },
+          });
+        }
+        return snap;
+      },
+    },
+    {
       table: 'app_audit_logs',
       conflict: 'id',
       orderBy: 'id.asc',
@@ -584,13 +630,23 @@ export class SupabasePersistence {
     }
   }
 
-  /** Flush any pending debounced change immediately and wait for it. */
+  /**
+   * Flush any pending debounced change immediately and wait for it. Also waits for an
+   * already-running sync to finish so no write is abandoned when a process (or a serverless
+   * function invocation) is frozen right after the response.
+   */
   async flush(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    for (let i = 0; i < 250 && this.syncing; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     await this.sync();
+    for (let i = 0; i < 250 && this.syncing; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 }
 

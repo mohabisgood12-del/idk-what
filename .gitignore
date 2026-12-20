@@ -17,3 +17,12 @@ apps/api/uploads/
 Thumbs.db
 .vite/
 *.tsbuildinfo
+
+# Local Netlify folder
+.netlify
+
+# Local build/tool caches
+.gradle/
+.kotlin/
+.idea/
+*.iml

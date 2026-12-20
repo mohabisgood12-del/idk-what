@@ -4,7 +4,7 @@ import fs3 from "node:fs";
 import express2 from "express";
 
 // server/app.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import fs2 from "node:fs";
 import path2 from "node:path";
 import express from "express";
@@ -175,6 +175,9 @@ var loginSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(1).max(200)
 });
+var googleAuthSchema = z.object({
+  idToken: z.string().trim().min(20).max(8192)
+});
 var adminBootstrapSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(10, "Password must be at least 10 characters").max(200),
@@ -315,6 +318,22 @@ var quizSubmitSchema = z.object({
 });
 var questProgressSchema = z.object({
   stepIndex: z.number().int().min(0).max(50)
+});
+var appStateSchema = z.object({
+  visitedSlugs: z.array(z.string().trim().min(1).max(120)).max(400).default([]),
+  completedSteps: z.array(z.string().trim().min(1).max(160)).max(1500).default([]),
+  quizScores: z.record(z.string().trim().min(1).max(120), z.number().int().min(0).max(1e5)).default({}),
+  savedNewsIds: z.array(z.string().trim().min(1).max(300)).max(500).default([]),
+  submissions: z.array(
+    z.object({
+      id: z.string().trim().min(1).max(64),
+      type: z.string().trim().min(1).max(40),
+      title: z.string().trim().min(1).max(160),
+      description: z.string().trim().min(1).max(2e3),
+      sourceUrl: z.string().trim().max(500).default(""),
+      createdAt: z.number().int().min(0).max(9999999999999).default(0)
+    })
+  ).max(50).default([])
 });
 
 // server/lib/defense.ts
@@ -460,6 +479,112 @@ function createDefense(opts) {
   };
 }
 
+// server/lib/google.ts
+import crypto from "node:crypto";
+var GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+var GOOGLE_ISSUERS = /* @__PURE__ */ new Set(["accounts.google.com", "https://accounts.google.com"]);
+var JWKS_DEFAULT_TTL_MS = 60 * 6e4;
+var JWKS_MIN_REFRESH_MS = 3e4;
+var cachedKeys = /* @__PURE__ */ new Map();
+var cacheExpiresAt = 0;
+var lastFetchAt = 0;
+var GoogleTokenError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "GoogleTokenError";
+  }
+};
+function googleClientIds(env = process.env) {
+  const raw = [env.GOOGLE_CLIENT_ID ?? "", env.GOOGLE_CLIENT_IDS ?? ""].join(",");
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+function decodeSegment(segment) {
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+  } catch {
+    throw new GoogleTokenError("Malformed token");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new GoogleTokenError("Malformed token");
+  }
+  return parsed;
+}
+async function fetchJwks(force) {
+  const now = Date.now();
+  if (!force && cachedKeys.size > 0 && now < cacheExpiresAt) return cachedKeys;
+  if (force && now - lastFetchAt < JWKS_MIN_REFRESH_MS) return cachedKeys;
+  lastFetchAt = now;
+  const res = await fetch(GOOGLE_JWKS_URL, { signal: AbortSignal.timeout(8e3) });
+  if (!res.ok) throw new GoogleTokenError("Unable to fetch Google signing keys");
+  const body = await res.json();
+  if (!Array.isArray(body.keys) || body.keys.length === 0) {
+    throw new GoogleTokenError("Google signing keys unavailable");
+  }
+  const next = /* @__PURE__ */ new Map();
+  for (const key of body.keys) {
+    if (key && typeof key.kid === "string" && key.kty === "RSA") next.set(key.kid, key);
+  }
+  cachedKeys = next;
+  cacheExpiresAt = now + JWKS_DEFAULT_TTL_MS;
+  return cachedKeys;
+}
+async function verifyGoogleIdToken(idToken, options) {
+  const allowedAudiences = options?.clientIds ?? googleClientIds();
+  if (allowedAudiences.length === 0) throw new GoogleTokenError("Google sign-in is not configured");
+  const parts = idToken.split(".");
+  if (parts.length !== 3) throw new GoogleTokenError("Malformed token");
+  const [headerSegment, payloadSegment, signatureSegment] = parts;
+  const header = decodeSegment(headerSegment);
+  const payload = decodeSegment(payloadSegment);
+  if (header.alg !== "RS256") throw new GoogleTokenError("Unsupported token algorithm");
+  const kid = typeof header.kid === "string" ? header.kid : "";
+  if (!kid) throw new GoogleTokenError("Missing key id");
+  let keys = await fetchJwks(false);
+  let jwk = keys.get(kid);
+  if (!jwk) {
+    keys = await fetchJwks(true);
+    jwk = keys.get(kid);
+  }
+  if (!jwk) throw new GoogleTokenError("Unknown signing key");
+  let publicKey;
+  try {
+    publicKey = crypto.createPublicKey({
+      key: jwk,
+      format: "jwk"
+    });
+  } catch {
+    throw new GoogleTokenError("Invalid signing key");
+  }
+  const signature = Buffer.from(signatureSegment, "base64url");
+  const signingInput = Buffer.from(`${headerSegment}.${payloadSegment}`, "utf8");
+  const valid = crypto.verify("RSA-SHA256", signingInput, publicKey, signature);
+  if (!valid) throw new GoogleTokenError("Invalid token signature");
+  const now = options?.nowMs ?? Date.now();
+  const nowSec = Math.floor(now / 1e3);
+  const iss = typeof payload.iss === "string" ? payload.iss : "";
+  if (!GOOGLE_ISSUERS.has(iss)) throw new GoogleTokenError("Invalid token issuer");
+  const aud = payload.aud;
+  const audList = Array.isArray(aud) ? aud.filter((a) => typeof a === "string") : typeof aud === "string" ? [aud] : [];
+  if (!audList.some((a) => allowedAudiences.includes(a))) {
+    throw new GoogleTokenError("Token audience does not match this application");
+  }
+  const exp = typeof payload.exp === "number" ? payload.exp : 0;
+  if (!exp || exp + 60 < nowSec) throw new GoogleTokenError("Token has expired");
+  const iat = typeof payload.iat === "number" ? payload.iat : 0;
+  if (iat && iat - 300 > nowSec) throw new GoogleTokenError("Token issued in the future");
+  const nbf = typeof payload.nbf === "number" ? payload.nbf : 0;
+  if (nbf && nbf - 60 > nowSec) throw new GoogleTokenError("Token is not yet valid");
+  const sub = typeof payload.sub === "string" ? payload.sub : "";
+  const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
+  if (!sub || !email) throw new GoogleTokenError("Token is missing account details");
+  const emailVerified = payload.email_verified === true || payload.email_verified === "true";
+  if (!emailVerified) throw new GoogleTokenError("Google account email is not verified");
+  const name = typeof payload.name === "string" && payload.name.trim() ? payload.name.trim().slice(0, 80) : null;
+  const picture = typeof payload.picture === "string" && /^https:\/\//i.test(payload.picture) ? payload.picture : null;
+  return { sub, email, emailVerified, name, picture };
+}
+
 // server/db/supabase.ts
 function supabaseConfigFromEnv(env = process.env) {
   const url = env.SUPABASE_URL?.trim().replace(/\/+$/, "");
@@ -575,8 +700,11 @@ function buildCollections() {
             displayName: str(r.display_name),
             role: str(r.role),
             preferredLanguage: str(r.preferred_language),
-            createdAt: str(r.created_at)
+            createdAt: str(r.created_at),
+            googleSub: optStr(r.google_sub),
+            avatarUrl: optStr(r.avatar_url)
           };
+          if (!user.passwordHash.startsWith("scrypt$")) user.hasPassword = false;
           store.users.set(user.id, user);
         }
       },
@@ -592,7 +720,9 @@ function buildCollections() {
               display_name: u.displayName,
               role: u.role,
               preferred_language: u.preferredLanguage,
-              created_at: u.createdAt
+              created_at: u.createdAt,
+              google_sub: u.googleSub ?? null,
+              avatar_url: u.avatarUrl ?? null
             }
           });
         }
@@ -930,6 +1060,45 @@ function buildCollections() {
       }
     },
     {
+      table: "app_user_states",
+      conflict: "user_id",
+      orderBy: "user_id.asc",
+      deleteColumn: "user_id",
+      load: (rows, store) => {
+        for (const r of rows) {
+          const userId = str(r.user_id);
+          if (!store.users.has(userId)) continue;
+          store.appStates.set(userId, {
+            userId,
+            visitedSlugs: Array.isArray(r.visited_slugs) ? r.visited_slugs : [],
+            completedSteps: Array.isArray(r.completed_steps) ? r.completed_steps : [],
+            quizScores: r.quiz_scores && typeof r.quiz_scores === "object" ? r.quiz_scores : {},
+            savedNewsIds: Array.isArray(r.saved_news_ids) ? r.saved_news_ids : [],
+            submissions: Array.isArray(r.submissions) ? r.submissions : [],
+            updatedAt: str(r.updated_at)
+          });
+        }
+      },
+      snapshot: (store) => {
+        const snap = /* @__PURE__ */ new Map();
+        for (const [userId, s] of store.appStates) {
+          snap.set(userId, {
+            keyValue: userId,
+            row: {
+              user_id: userId,
+              visited_slugs: s.visitedSlugs,
+              completed_steps: s.completedSteps,
+              quiz_scores: s.quizScores,
+              saved_news_ids: s.savedNewsIds,
+              submissions: s.submissions,
+              updated_at: s.updatedAt
+            }
+          });
+        }
+        return snap;
+      }
+    },
+    {
       table: "app_audit_logs",
       conflict: "id",
       orderBy: "id.asc",
@@ -1075,13 +1244,23 @@ var SupabasePersistence = class {
       this.syncing = false;
     }
   }
-  /** Flush any pending debounced change immediately and wait for it. */
+  /**
+   * Flush any pending debounced change immediately and wait for it. Also waits for an
+   * already-running sync to finish so no write is abandoned when a process (or a serverless
+   * function invocation) is frozen right after the response.
+   */
   async flush() {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    for (let i = 0; i < 250 && this.syncing; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     await this.sync();
+    for (let i = 0; i < 250 && this.syncing; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 };
 async function initPersistence(store, env = process.env) {
@@ -1094,7 +1273,7 @@ async function initPersistence(store, env = process.env) {
 }
 
 // server/store.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 
 // server/data/seed.ts
 var SEED_SOURCES = {
@@ -8109,7 +8288,7 @@ function scoreTextMatch(queryRaw, candidateRaw, weight) {
 }
 
 // server/lib/security.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 var SCRYPT_N = 16384;
@@ -8117,9 +8296,9 @@ var SCRYPT_R = 8;
 var SCRYPT_P = 1;
 var KEY_LEN = 64;
 async function hashPassword(password) {
-  const salt = crypto.randomBytes(16);
+  const salt = crypto2.randomBytes(16);
   const derived = await new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, KEY_LEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P }, (err, key) => {
+    crypto2.scrypt(password, salt, KEY_LEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P }, (err, key) => {
       if (err) reject(err);
       else resolve(key);
     });
@@ -8138,27 +8317,27 @@ async function verifyPassword(password, stored) {
     return false;
   }
   const actual = await new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, KEY_LEN, { N, r, p }, (err, key) => {
+    crypto2.scrypt(password, salt, KEY_LEN, { N, r, p }, (err, key) => {
       if (err) reject(err);
       else resolve(key);
     });
   });
-  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  return actual.length === expected.length && crypto2.timingSafeEqual(actual, expected);
 }
 var cachedDummyHash = null;
 async function verifyDummyPassword(password) {
   if (!cachedDummyHash) {
-    cachedDummyHash = await hashPassword(crypto.randomBytes(24).toString("hex"));
+    cachedDummyHash = await hashPassword(crypto2.randomBytes(24).toString("hex"));
   }
   await verifyPassword(password, cachedDummyHash);
 }
 function sha256Hex(value) {
-  return crypto.createHash("sha256").update(value).digest("hex");
+  return crypto2.createHash("sha256").update(value).digest("hex");
 }
 function generateOpaqueToken(bytes = 32) {
-  return crypto.randomBytes(bytes).toString("hex");
+  return crypto2.randomBytes(bytes).toString("hex");
 }
-var EPHEMERAL_SECRET = crypto.randomBytes(32).toString("hex");
+var EPHEMERAL_SECRET = crypto2.randomBytes(32).toString("hex");
 function getSessionSecret() {
   const envSecret = process.env.SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 32) return envSecret;
@@ -8166,7 +8345,7 @@ function getSessionSecret() {
 }
 function hashIp(ip) {
   if (!ip) return null;
-  return crypto.createHmac("sha256", getSessionSecret()).update(ip).digest("hex").slice(0, 24);
+  return crypto2.createHmac("sha256", getSessionSecret()).update(ip).digest("hex").slice(0, 24);
 }
 function isPrivateOrReservedIp(ip) {
   const normalized = ip.toLowerCase().trim();
@@ -8322,12 +8501,13 @@ function createStore() {
   const submissions = /* @__PURE__ */ new Map();
   const auditLogs = [];
   const notifications = [];
+  const appStates = /* @__PURE__ */ new Map();
   let adminClaimed = false;
   for (const cam of cameras.values()) {
     if (cam.lastCheckedAt) {
       cameraHealthChecks.set(cam.id, [
         {
-          id: `hc-${crypto2.randomUUID().slice(0, 8)}`,
+          id: `hc-${crypto3.randomUUID().slice(0, 8)}`,
           cameraId: cam.id,
           checkedAt: cam.lastCheckedAt,
           status: cam.lastKnownStatus,
@@ -8344,7 +8524,7 @@ function createStore() {
     if (email && password && password.length >= 10) {
       const existing = [...users.values()].find((u) => u.email === email);
       if (!existing) {
-        const id = `usr-${crypto2.randomUUID().slice(0, 10)}`;
+        const id = `usr-${crypto3.randomUUID().slice(0, 10)}`;
         users.set(id, {
           id,
           email,
@@ -8371,12 +8551,14 @@ function createStore() {
       role: u.role,
       displayName: u.displayName,
       preferredLanguage: u.preferredLanguage,
-      createdAt: u.createdAt
+      createdAt: u.createdAt,
+      avatarUrl: u.avatarUrl ?? null,
+      hasPassword: u.hasPassword !== false
     };
   }
   function writeAudit(entry) {
     auditLogs.unshift({
-      id: `aud-${crypto2.randomUUID().slice(0, 10)}`,
+      id: `aud-${crypto3.randomUUID().slice(0, 10)}`,
       actorId: entry.actorId,
       actorEmail: entry.actorEmail,
       action: entry.action,
@@ -8390,7 +8572,7 @@ function createStore() {
   }
   function pushNotification(userId, type, title, body) {
     notifications.unshift({
-      id: `ntf-${crypto2.randomUUID().slice(0, 10)}`,
+      id: `ntf-${crypto3.randomUUID().slice(0, 10)}`,
       userId,
       type,
       title,
@@ -8702,6 +8884,7 @@ function createStore() {
     submissions,
     auditLogs,
     notifications,
+    appStates,
     initEnvAdmin,
     hasAdmin,
     markAdminClaimed,
@@ -14330,7 +14513,9 @@ async function createApp(customStore) {
     helmet({
       contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
-      frameguard: false
+      frameguard: false,
+      // Allow Google Identity Services sign-in popups to communicate back to the opener tab.
+      crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" }
     })
   );
   app.use((_req, res, next) => {
@@ -14342,9 +14527,25 @@ async function createApp(customStore) {
   });
   app.use(compression());
   app.use(cookieParser());
+  app.use((req, _res, next) => {
+    const raw = req.body;
+    if (Buffer.isBuffer(raw) || typeof raw === "string") {
+      const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : raw;
+      if (text.trim()) {
+        try {
+          req.body = JSON.parse(text);
+        } catch {
+          req.body = void 0;
+        }
+      } else {
+        req.body = {};
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: "64kb" }));
   app.use((req, res, next) => {
-    req.requestId = crypto3.randomUUID().slice(0, 12);
+    req.requestId = crypto4.randomUUID().slice(0, 12);
     res.setHeader("X-Request-Id", req.requestId);
     next();
   });
@@ -14505,7 +14706,7 @@ async function createApp(customStore) {
     const rawToken = generateOpaqueToken(32);
     const ttlHours = Math.max(1, Math.min(24 * 30, Number(process.env.SESSION_TTL_HOURS ?? 168) || 168));
     const sess = {
-      id: `ses-${crypto3.randomUUID().slice(0, 12)}`,
+      id: `ses-${crypto4.randomUUID().slice(0, 12)}`,
       tokenHash: sha256Hex(rawToken),
       userId,
       expiresAt: Date.now() + ttlHours * 36e5,
@@ -14570,17 +14771,21 @@ async function createApp(customStore) {
     if (envUrl && (/^https:\/\//i.test(envUrl) || envUrl.startsWith("/") && !envUrl.startsWith("//"))) {
       return res.json({ available: true, downloadUrl: envUrl, fileName: "HeritageAR.apk" });
     }
-    const localApkPath = path2.resolve(process.cwd(), "public", "downloads", "HeritageAR.apk");
-    try {
-      const stat = fs2.statSync(localApkPath);
-      if (stat.isFile() && stat.size > 0) {
-        return res.json({
-          available: true,
-          downloadUrl: "/downloads/HeritageAR.apk",
-          fileName: "HeritageAR.apk"
-        });
+    for (const candidate of [
+      path2.resolve(process.cwd(), "public", "downloads", "HeritageAR.apk"),
+      path2.resolve(process.cwd(), "dist", "downloads", "HeritageAR.apk")
+    ]) {
+      try {
+        const stat = fs2.statSync(candidate);
+        if (stat.isFile() && stat.size > 0) {
+          return res.json({
+            available: true,
+            downloadUrl: "/downloads/HeritageAR.apk",
+            fileName: "HeritageAR.apk"
+          });
+        }
+      } catch {
       }
-    } catch {
     }
     return res.json({ available: false, downloadUrl: null, fileName: "HeritageAR.apk" });
   });
@@ -14603,7 +14808,7 @@ async function createApp(customStore) {
       if (store.hasAdmin()) {
         throw new AppError(409, "CONFLICT", "Administrator account is already configured.");
       }
-      const id = `usr-${crypto3.randomUUID().slice(0, 10)}`;
+      const id = `usr-${crypto4.randomUUID().slice(0, 10)}`;
       const user = {
         id,
         email,
@@ -14646,7 +14851,7 @@ async function createApp(customStore) {
       if ([...store.users.values()].some((u) => u.email === email)) {
         throw new AppError(409, "CONFLICT", "An account with this email already exists.");
       }
-      const id = `usr-${crypto3.randomUUID().slice(0, 10)}`;
+      const id = `usr-${crypto4.randomUUID().slice(0, 10)}`;
       const user = {
         id,
         email,
@@ -14712,6 +14917,76 @@ async function createApp(customStore) {
       next(err);
     }
   });
+  api.get("/auth/google/status", (_req, res) => {
+    res.json({ enabled: googleClientIds().length > 0 });
+  });
+  api.post("/auth/google", authLimiter, authSocketLimiter, async (req, res, next) => {
+    try {
+      if (googleClientIds().length === 0) {
+        throw new AppError(
+          503,
+          "GOOGLE_AUTH_NOT_CONFIGURED",
+          "Google Sign-In is not configured on this server yet."
+        );
+      }
+      const input = parseBody(googleAuthSchema, req.body);
+      let identity;
+      try {
+        identity = await verifyGoogleIdToken(input.idToken);
+      } catch (err) {
+        if (err instanceof GoogleTokenError) {
+          throw new AppError(401, "UNAUTHENTICATED", "Google sign-in could not be verified. Please try again.");
+        }
+        throw err;
+      }
+      const email = identity.email.toLowerCase();
+      let user = [...store.users.values()].find((u) => u.googleSub === identity.sub);
+      let created = false;
+      if (!user) {
+        const byEmail = [...store.users.values()].find((u) => u.email === email);
+        if (byEmail) {
+          if (byEmail.googleSub && byEmail.googleSub !== identity.sub) {
+            throw new AppError(409, "CONFLICT", "This email is already linked to a different Google account.");
+          }
+          byEmail.googleSub = identity.sub;
+          if (identity.picture && !byEmail.avatarUrl) byEmail.avatarUrl = identity.picture;
+          user = byEmail;
+        } else {
+          const id = `usr-${crypto4.randomUUID().slice(0, 10)}`;
+          user = {
+            id,
+            email,
+            // Unusable password hash: Google-only accounts cannot use password login until they
+            // set a password through a future flow. Never equals any scrypt verification.
+            passwordHash: `google-oauth$${crypto4.randomBytes(24).toString("hex")}`,
+            displayName: identity.name || email.split("@")[0] || "Explorer",
+            role: "USER",
+            preferredLanguage: "en",
+            createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+            googleSub: identity.sub,
+            avatarUrl: identity.picture,
+            hasPassword: false
+          };
+          store.users.set(id, user);
+          created = true;
+        }
+      } else if (identity.picture && !user.avatarUrl) {
+        user.avatarUrl = identity.picture;
+      }
+      const token = issueSession(res, req, user.id);
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: created ? "auth.google_register" : "auth.google_login",
+        entityType: "User",
+        entityId: user.id,
+        ipHash: hashIp(req.ip)
+      });
+      res.status(created ? 201 : 200).json({ user: store.toUserDTO(user), token });
+    } catch (err) {
+      next(err);
+    }
+  });
   api.post("/auth/logout", (req, res) => {
     if (req.sessionId) revokeSession(req.sessionId);
     if (req.user) {
@@ -14773,7 +15048,7 @@ async function createApp(customStore) {
           if (rt.userId === user.id && !rt.usedAt) rt.usedAt = (/* @__PURE__ */ new Date()).toISOString();
         }
         const raw = generateOpaqueToken(24);
-        const rtId = `rst-${crypto3.randomUUID().slice(0, 10)}`;
+        const rtId = `rst-${crypto4.randomUUID().slice(0, 10)}`;
         store.resetTokens.set(rtId, {
           id: rtId,
           userId: user.id,
@@ -14784,7 +15059,7 @@ async function createApp(customStore) {
         });
         if (devInboxEnabled) {
           store.devInbox.unshift({
-            id: `mail-${crypto3.randomUUID().slice(0, 8)}`,
+            id: `mail-${crypto4.randomUUID().slice(0, 8)}`,
             to: user.email,
             subject: "HeritageAR Password Reset Token (local preview capture)",
             resetToken: raw,
@@ -14903,6 +15178,7 @@ async function createApp(customStore) {
       for (let i = store.devInbox.length - 1; i >= 0; i -= 1) {
         if (store.devInbox[i].to === user.email) store.devInbox.splice(i, 1);
       }
+      store.appStates.delete(user.id);
       clearSessionCookie(res);
       res.status(204).end();
     } catch (err) {
@@ -15705,7 +15981,7 @@ async function createApp(customStore) {
       });
       if (req.user) {
         store.quizResults.push({
-          id: `qr-${crypto3.randomUUID().slice(0, 10)}`,
+          id: `qr-${crypto4.randomUUID().slice(0, 10)}`,
           quizId: q.id,
           userId: req.user.id,
           score,
@@ -15742,6 +16018,30 @@ async function createApp(customStore) {
     n.readAt = (/* @__PURE__ */ new Date()).toISOString();
     return res.status(204).end();
   });
+  api.get("/me/app-state", requireAuth, (req, res) => {
+    const saved = store.appStates.get(req.user.id);
+    if (!saved) return res.json({ state: null, updatedAt: null });
+    const { userId: _userId, updatedAt, ...state } = saved;
+    return res.json({ state, updatedAt });
+  });
+  api.put("/me/app-state", requireAuth, (req, res, next) => {
+    try {
+      const input = parseBody(appStateSchema, req.body);
+      const state = {
+        userId: req.user.id,
+        visitedSlugs: [...new Set(input.visitedSlugs)],
+        completedSteps: [...new Set(input.completedSteps)],
+        quizScores: input.quizScores,
+        savedNewsIds: [...new Set(input.savedNewsIds)],
+        submissions: input.submissions,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      store.appStates.set(req.user.id, state);
+      return res.json({ ok: true, updatedAt: state.updatedAt });
+    } catch (err) {
+      return next(err);
+    }
+  });
   api.get("/me/bookmarks", requireAuth, (req, res) => {
     const lang = parseLang(req.query.lang);
     const items = store.bookmarks.filter((b) => b.userId === req.user.id).map((b) => {
@@ -15764,7 +16064,7 @@ async function createApp(customStore) {
         throw new AppError(409, "CONFLICT", "Location is already bookmarked.");
       }
       store.bookmarks.unshift({
-        id: `bm-${crypto3.randomUUID().slice(0, 10)}`,
+        id: `bm-${crypto4.randomUUID().slice(0, 10)}`,
         userId: req.user.id,
         locationId: loc.id,
         createdAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -15798,7 +16098,7 @@ async function createApp(customStore) {
       if (store.submissions.size >= 1e4) {
         throw new AppError(429, "RATE_LIMITED", "Submission queue is currently full. Please try again later.");
       }
-      const id = `sub-${crypto3.randomUUID().slice(0, 10)}`;
+      const id = `sub-${crypto4.randomUUID().slice(0, 10)}`;
       const loc = input.locationId ? store.findLocationByKey(input.locationId) : void 0;
       const sub = {
         id,
@@ -15882,7 +16182,7 @@ async function createApp(customStore) {
       if (store.findLocationByKey(input.slug)) {
         throw new AppError(409, "CONFLICT", "A location with this slug already exists.");
       }
-      const id = `loc-${crypto3.randomUUID().slice(0, 8)}`;
+      const id = `loc-${crypto4.randomUUID().slice(0, 8)}`;
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const loc = {
         id,
@@ -16010,7 +16310,7 @@ async function createApp(customStore) {
         );
       }
       const input = parseBody(cameraCreateSchema, req.body);
-      const id = `cam-${crypto3.randomUUID().slice(0, 8)}`;
+      const id = `cam-${crypto4.randomUUID().slice(0, 8)}`;
       const loc = input.locationId ? store.findLocationByKey(input.locationId) : void 0;
       const cam = {
         id,
@@ -16154,7 +16454,7 @@ async function createApp(customStore) {
       cam.lastCheckedAt = checkedAt;
       const list = store.cameraHealthChecks.get(cam.id) ?? [];
       list.unshift({
-        id: `hc-${crypto3.randomUUID().slice(0, 8)}`,
+        id: `hc-${crypto4.randomUUID().slice(0, 8)}`,
         cameraId: cam.id,
         checkedAt,
         status,
@@ -16186,7 +16486,7 @@ async function createApp(customStore) {
   admin.post("/models", requireRole(CONTENT_WRITER_ROLES), (req, res, next) => {
     try {
       const input = parseBody(arModelCreateSchema, req.body);
-      const id = `arm-${crypto3.randomUUID().slice(0, 8)}`;
+      const id = `arm-${crypto4.randomUUID().slice(0, 8)}`;
       const model = {
         id,
         title: input.title,
@@ -16225,7 +16525,7 @@ async function createApp(customStore) {
       const input = parseBody(arExperienceCreateSchema, req.body);
       const model = store.arModels.get(input.modelId);
       if (!model) throw new AppError(400, "BAD_REQUEST", "Referenced AR model does not exist.");
-      const id = `arx-${crypto3.randomUUID().slice(0, 8)}`;
+      const id = `arx-${crypto4.randomUUID().slice(0, 8)}`;
       const exp = {
         id,
         locationId: loc.id,
@@ -16314,7 +16614,7 @@ async function createApp(customStore) {
       });
       if (input.target === "claim") {
         loc.claims.push({
-          id: `cl-sub-${crypto3.randomUUID().slice(0, 6)}`,
+          id: `cl-sub-${crypto4.randomUUID().slice(0, 6)}`,
           text: `${sub.title}: ${sub.description}`,
           verificationStatus: "SINGLE_SOURCE",
           confidence: "MEDIUM",
@@ -16323,7 +16623,7 @@ async function createApp(customStore) {
         sub.promotedTo = `claim:${loc.slug}`;
       } else {
         loc.events.push({
-          id: `ev-sub-${crypto3.randomUUID().slice(0, 6)}`,
+          id: `ev-sub-${crypto4.randomUUID().slice(0, 6)}`,
           title: sub.title,
           description: sub.description,
           startYear: input.startYear ?? null,
@@ -16379,10 +16679,18 @@ async function createApp(customStore) {
     return res.status(204).end();
   });
   app.get("/downloads/HeritageAR.apk", (_req, res, next) => {
-    const localApkPath = path2.resolve(process.cwd(), "public", "downloads", "HeritageAR.apk");
-    if (!fs2.existsSync(localApkPath)) {
-      return next(new AppError(404, "NOT_FOUND", "APK file not found."));
-    }
+    const apkCandidates = [
+      path2.resolve(process.cwd(), "public", "downloads", "HeritageAR.apk"),
+      path2.resolve(process.cwd(), "dist", "downloads", "HeritageAR.apk")
+    ];
+    const localApkPath = apkCandidates.find((p) => {
+      try {
+        return fs2.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (!localApkPath) return next(new AppError(404, "NOT_FOUND", "APK file not found."));
     res.setHeader("Content-Type", "application/vnd.android.package-archive");
     res.setHeader("Content-Disposition", 'attachment; filename="HeritageAR.apk"');
     return res.sendFile(localApkPath);

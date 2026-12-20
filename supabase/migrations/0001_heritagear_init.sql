@@ -21,8 +21,15 @@ create table if not exists public.app_users (
   display_name       text not null,
   role               text not null default 'USER',
   preferred_language text not null default 'en',
-  created_at         timestamptz not null default now()
+  created_at         timestamptz not null default now(),
+  google_sub         text unique,
+  avatar_url         text
 );
+
+-- Idempotent upgrade for databases created before Google Sign-In was added.
+alter table public.app_users add column if not exists google_sub text;
+alter table public.app_users add column if not exists avatar_url text;
+create unique index if not exists app_users_google_sub_idx on public.app_users (google_sub) where google_sub is not null;
 
 create table if not exists public.app_sessions (
   id           text primary key,
@@ -120,6 +127,17 @@ create table if not exists public.app_notifications (
 );
 create index if not exists app_notifications_user_idx on public.app_notifications (user_id, created_at desc);
 
+-- Offline-first Android app progress snapshot, one row per user.
+create table if not exists public.app_user_states (
+  user_id         text primary key references public.app_users(id) on delete cascade,
+  visited_slugs   jsonb not null default '[]'::jsonb,
+  completed_steps jsonb not null default '[]'::jsonb,
+  quiz_scores     jsonb not null default '{}'::jsonb,
+  saved_news_ids  jsonb not null default '[]'::jsonb,
+  submissions     jsonb not null default '[]'::jsonb,
+  updated_at      timestamptz not null default now()
+);
+
 create table if not exists public.app_audit_logs (
   id          text primary key,
   actor_id    text,
@@ -155,7 +173,7 @@ declare
   tables text[] := array[
     'app_users', 'app_sessions', 'app_reset_tokens', 'app_bookmarks', 'app_quest_progress',
     'app_quiz_results', 'app_user_achievements', 'app_submissions', 'app_notifications',
-    'app_audit_logs', 'app_content'
+    'app_audit_logs', 'app_content', 'app_user_states'
   ];
 begin
   foreach t in array tables loop

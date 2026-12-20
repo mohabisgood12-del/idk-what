@@ -354,6 +354,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  googleAuthStatus: () => request<{ enabled: boolean }>('/auth/google/status'),
+  googleAuth: (body: { idToken: string }) =>
+    request<{ user: UserDTO; token: string }>('/auth/google', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   me: () => request<{ user: UserDTO }>('/auth/me'),
   updateProfile: (body: { displayName?: string; preferredLanguage?: Language }) =>

@@ -20,6 +20,7 @@ import {
   type UserDTO,
 } from '../../shared/contracts.ts';
 import { api } from '../lib/api.ts';
+import { GoogleSignInButton, isGoogleSignInConfigured } from '../components/GoogleSignInButton.tsx';
 import { useApp } from '../context/AuthContext.tsx';
 import { formatStatusLabel } from '../lib/i18n.ts';
 
@@ -38,6 +39,7 @@ export function AuthPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [devMails, setDevMails] = useState<{ id: string; to: string; resetToken: string; createdAt: string }[]>([]);
 
   useEffect(() => {
@@ -213,7 +215,7 @@ export function AuthPage() {
 
         <button
           type="submit"
-          disabled={busy}
+          disabled={busy || googleBusy}
           className="w-full h-11 text-sm font-semibold glass-button-primary rounded-2xl disabled:opacity-50 cursor-pointer"
         >
           {busy
@@ -229,6 +231,31 @@ export function AuthPage() {
                     : (isTr ? 'Şifreyi Güncelle' : 'Update password')}
         </button>
       </form>
+
+      {(mode === 'login' || mode === 'register') && (
+        <div className="space-y-3">
+          <div className="flex items-center gap-3">
+            <span className="h-px flex-1 bg-slate-300/70" />
+            <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+              {isTr ? 'veya' : 'or'}
+            </span>
+            <span className="h-px flex-1 bg-slate-300/70" />
+          </div>
+          {googleBusy && (
+            <p className="text-xs text-sky-700 bg-sky-500/10 border border-sky-400/25 rounded-2xl px-3.5 py-2.5">
+              {isTr ? 'Google hesabı doğrulanıyor…' : 'Verifying your Google account…'}
+            </p>
+          )}
+          <GoogleSignInButton isTr={isTr} onError={setError} onBusyChange={setGoogleBusy} />
+          {!isGoogleSignInConfigured() && (
+            <p className="text-center text-[11px] text-slate-500 leading-relaxed">
+              {isTr
+                ? 'Google ile giriş, VITE_GOOGLE_CLIENT_ID ayarlandığında burada görünür.'
+                : 'Google Sign-In appears here once VITE_GOOGLE_CLIENT_ID is configured.'}
+            </p>
+          )}
+        </div>
+      )}
       </div>
 
       {devMails.length > 0 && (

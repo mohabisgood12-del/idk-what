@@ -46,6 +46,11 @@ export interface StoredUser {
   role: Role;
   preferredLanguage: Language;
   createdAt: string;
+  /** Google account subject ("sub") when the account was created or linked via Google Sign-In. */
+  googleSub?: string | null;
+  avatarUrl?: string | null;
+  /** True when the user has a real password (false for Google-only accounts). */
+  hasPassword?: boolean;
 }
 
 export interface StoredSession {
@@ -56,6 +61,16 @@ export interface StoredSession {
   lastUsedAt: number;
   userAgent: string | null;
   ipHash: string | null;
+}
+
+export interface StoredAppState {
+  userId: string;
+  visitedSlugs: string[];
+  completedSteps: string[];
+  quizScores: Record<string, number>;
+  savedNewsIds: string[];
+  submissions: { id: string; type: string; title: string; description: string; sourceUrl: string; createdAt: number }[];
+  updatedAt: string;
 }
 
 export interface StoredResetToken {
@@ -198,6 +213,7 @@ export function createStore() {
   const submissions = new Map<string, StoredSubmission>();
   const auditLogs: StoredAuditLog[] = [];
   const notifications: StoredNotification[] = [];
+  const appStates = new Map<string, StoredAppState>();
 
   let adminClaimed = false;
 
@@ -259,6 +275,8 @@ export function createStore() {
       displayName: u.displayName,
       preferredLanguage: u.preferredLanguage,
       createdAt: u.createdAt,
+      avatarUrl: u.avatarUrl ?? null,
+      hasPassword: u.hasPassword !== false,
     };
   }
 
@@ -659,6 +677,7 @@ export function createStore() {
     submissions,
     auditLogs,
     notifications,
+    appStates,
     initEnvAdmin,
     hasAdmin,
     markAdminClaimed,

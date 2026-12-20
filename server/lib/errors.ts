@@ -8,6 +8,7 @@ export type ErrorCode =
   | 'RATE_LIMITED'
   | 'AI_PROVIDER_UNAVAILABLE'
   | 'AI_PROVIDER_ERROR'
+  | 'GOOGLE_AUTH_NOT_CONFIGURED'
   | 'INTERNAL_ERROR';
 
 export class AppError extends Error {

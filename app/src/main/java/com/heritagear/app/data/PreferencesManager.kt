@@ -30,6 +30,27 @@ class PreferencesManager(private val context: Context) {
     private val keySavedNews = stringSetPreferencesKey("saved_news_ids")
     private val keyVisited = stringSetPreferencesKey("visited_monuments")
     private val keySubmissions = stringPreferencesKey("community_submissions_json")
+    private val keyAuthToken = stringPreferencesKey("auth_session_token")
+    private val keyAuthUser = stringPreferencesKey("auth_user_json")
+
+    /** Signed-in HeritageAR account (Google Sign-In), or null when browsing as a guest. */
+    val sessionFlow: Flow<AuthSession?> = context.heritageStore.data.map { prefs ->
+        val token = prefs[keyAuthToken]?.takeIf { it.isNotBlank() } ?: return@map null
+        val raw = prefs[keyAuthUser] ?: return@map null
+        runCatching {
+            val o = JSONObject(raw)
+            AuthSession(
+                token = token,
+                user = AccountUser(
+                    id = o.optString("id"),
+                    email = o.optString("email"),
+                    displayName = o.optString("displayName"),
+                    role = o.optString("role").ifBlank { "USER" },
+                    avatarUrl = if (o.isNull("avatarUrl")) null else o.optString("avatarUrl").takeIf { it.isNotBlank() }
+                )
+            )
+        }.getOrNull()
+    }
 
     val progressFlow: Flow<UserProgressState> = context.heritageStore.data.map { prefs ->
         val lang = AppLanguage.fromCode(prefs[keyLang] ?: "tr")
@@ -124,5 +145,86 @@ class PreferencesManager(private val context: Context) {
             }
             prefs[keySubmissions] = updated.toString()
         }
+    }
+
+    private fun submissionsToJson(subs: List<CommunitySubmission>): String {
+        val arr = JSONArray()
+        subs.take(50).forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", s.id)
+                    put("type", s.type)
+                    put("title", s.title)
+                    put("description", s.description)
+                    put("sourceUrl", s.sourceUrl)
+                    put("createdAt", s.createdAt)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    suspend fun saveSession(session: AuthSession) {
+        context.heritageStore.edit { prefs ->
+            prefs[keyAuthToken] = session.token
+            prefs[keyAuthUser] = JSONObject().apply {
+                put("id", session.user.id)
+                put("email", session.user.email)
+                put("displayName", session.user.displayName)
+                put("role", session.user.role)
+                put("avatarUrl", session.user.avatarUrl ?: JSONObject.NULL)
+            }.toString()
+        }
+    }
+
+    suspend fun clearSession() {
+        context.heritageStore.edit { prefs ->
+            prefs.remove(keyAuthToken)
+            prefs.remove(keyAuthUser)
+        }
+    }
+
+    /**
+     * Merge the signed-in account's remote progress with whatever is stored on this device
+     * (union of visited monuments, completed steps and saved news; best quiz scores; submissions
+     * by id) and persist the merged result locally. Returns the merged snapshot to push back.
+     */
+    suspend fun mergeRemoteState(remote: RemoteAppState): MergedProgress {
+        var merged: MergedProgress? = null
+        context.heritageStore.edit { prefs ->
+            val visited = (prefs[keyVisited] ?: emptySet()) + remote.visitedSlugs
+            val steps = (prefs[keyQuestSteps] ?: emptySet()) + remote.completedSteps
+            val scores = LinkedHashMap<String, Int>()
+            val curScores = runCatching { JSONObject(prefs[keyQuizScores] ?: "{}") }.getOrDefault(JSONObject())
+            for (k in curScores.keys()) scores[k] = curScores.optInt(k, 0)
+            remote.quizScores.forEach { (k, v) -> scores[k] = maxOf(scores[k] ?: 0, v) }
+            val savedNews = (prefs[keySavedNews] ?: emptySet()) + remote.savedNewsIds
+
+            val subs = ArrayList<CommunitySubmission>()
+            val seen = HashSet<String>()
+            for (s in remote.submissions) if (s.id.isNotBlank() && seen.add(s.id)) subs.add(s)
+            val localSubs = runCatching { JSONArray(prefs[keySubmissions] ?: "[]") }.getOrDefault(JSONArray())
+            for (i in 0 until localSubs.length()) {
+                val o = localSubs.optJSONObject(i) ?: continue
+                val s = CommunitySubmission(
+                    id = o.optString("id"),
+                    type = o.optString("type"),
+                    title = o.optString("title"),
+                    description = o.optString("description"),
+                    sourceUrl = o.optString("sourceUrl"),
+                    createdAt = o.optLong("createdAt")
+                )
+                if (s.id.isNotBlank() && seen.add(s.id)) subs.add(s)
+            }
+            val trimmed = subs.take(50)
+
+            prefs[keyVisited] = visited
+            prefs[keyQuestSteps] = steps
+            prefs[keyQuizScores] = JSONObject().apply { scores.forEach { (k, v) -> put(k, v) } }.toString()
+            prefs[keySavedNews] = savedNews
+            prefs[keySubmissions] = submissionsToJson(trimmed)
+            merged = MergedProgress(visited, steps, scores, savedNews, trimmed)
+        }
+        return merged ?: MergedProgress(emptySet(), emptySet(), emptyMap(), emptySet(), emptyList())
     }
 }

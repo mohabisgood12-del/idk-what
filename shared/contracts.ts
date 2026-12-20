@@ -212,6 +212,10 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(200),
 });
 
+export const googleAuthSchema = z.object({
+  idToken: z.string().trim().min(20).max(8192),
+});
+
 export const adminBootstrapSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(10, 'Password must be at least 10 characters').max(200),
@@ -383,6 +387,44 @@ export const questProgressSchema = z.object({
   stepIndex: z.number().int().min(0).max(50),
 });
 
+// Offline-first Android app progress snapshot, stored per signed-in user (Google or password).
+export const appStateSchema = z.object({
+  visitedSlugs: z.array(z.string().trim().min(1).max(120)).max(400).default([]),
+  completedSteps: z.array(z.string().trim().min(1).max(160)).max(1500).default([]),
+  quizScores: z
+    .record(z.string().trim().min(1).max(120), z.number().int().min(0).max(100000))
+    .default({}),
+  savedNewsIds: z.array(z.string().trim().min(1).max(300)).max(500).default([]),
+  submissions: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(64),
+        type: z.string().trim().min(1).max(40),
+        title: z.string().trim().min(1).max(160),
+        description: z.string().trim().min(1).max(2000),
+        sourceUrl: z.string().trim().max(500).default(''),
+        createdAt: z.number().int().min(0).max(9_999_999_999_999).default(0),
+      }),
+    )
+    .max(50)
+    .default([]),
+});
+
+export interface AppStateDTO {
+  visitedSlugs: string[];
+  completedSteps: string[];
+  quizScores: Record<string, number>;
+  savedNewsIds: string[];
+  submissions: {
+    id: string;
+    type: string;
+    title: string;
+    description: string;
+    sourceUrl: string;
+    createdAt: number;
+  }[];
+}
+
 // Shared DTO Types
 export interface UserDTO {
   id: string;
@@ -391,6 +433,8 @@ export interface UserDTO {
   displayName: string;
   preferredLanguage: Language;
   createdAt: string;
+  avatarUrl?: string | null;
+  hasPassword?: boolean;
 }
 
 export interface SourceDTO {

@@ -26,6 +26,8 @@ import {
   forgotPasswordSchema,
   locationCreateSchema,
   loginSchema,
+  googleAuthSchema,
+  appStateSchema,
   moderateSubmissionSchema,
   profileUpdateSchema,
   promoteSubmissionSchema,
@@ -38,8 +40,9 @@ import {
   type Role,
 } from '../shared/contracts.ts';
 import { createDefense } from './lib/defense.ts';
+import { GoogleTokenError, googleClientIds, verifyGoogleIdToken } from './lib/google.ts';
 import { initPersistence, type SupabasePersistence } from './db/persistence.ts';
-import { createStore, type AppStore, type StoredSession, type StoredUser } from './store.ts';
+import { createStore, type AppStore, type StoredAppState, type StoredSession, type StoredUser } from './store.ts';
 import { AppError, formatZodError } from './lib/errors.ts';
 import {
   generateOpaqueToken,
@@ -253,6 +256,8 @@ export async function createApp(customStore?: AppStore) {
       contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
       frameguard: false,
+      // Allow Google Identity Services sign-in popups to communicate back to the opener tab.
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
     }),
   );
   app.use((_req, res, next) => {
@@ -264,6 +269,25 @@ export async function createApp(customStore?: AppStore) {
   });
   app.use(compression());
   app.use(cookieParser());
+  // Netlify Functions (serverless-http) pre-populates req.body with the raw payload as a Buffer.
+  // body-parser sees `body` already present and treats the stream as read, so decode JSON here.
+  // In a normal Node server req.body is undefined at this point and this is a no-op.
+  app.use((req, _res, next) => {
+    const raw: unknown = req.body;
+    if (Buffer.isBuffer(raw) || typeof raw === 'string') {
+      const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : raw;
+      if (text.trim()) {
+        try {
+          req.body = JSON.parse(text);
+        } catch {
+          req.body = undefined;
+        }
+      } else {
+        req.body = {};
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
 
   // Attach request ID
@@ -538,18 +562,24 @@ export async function createApp(customStore?: AppStore) {
     if (envUrl && (/^https:\/\//i.test(envUrl) || (envUrl.startsWith('/') && !envUrl.startsWith('//')))) {
       return res.json({ available: true, downloadUrl: envUrl, fileName: 'HeritageAR.apk' });
     }
-    const localApkPath = path.resolve(process.cwd(), 'public', 'downloads', 'HeritageAR.apk');
-    try {
-      const stat = fs.statSync(localApkPath);
-      if (stat.isFile() && stat.size > 0) {
-        return res.json({
-          available: true,
-          downloadUrl: '/downloads/HeritageAR.apk',
-          fileName: 'HeritageAR.apk',
-        });
+    // Look in the source tree (public/downloads) and in the built frontend output
+    // (dist/downloads), so the status is accurate both for `npm run dev` and serverless deploys.
+    for (const candidate of [
+      path.resolve(process.cwd(), 'public', 'downloads', 'HeritageAR.apk'),
+      path.resolve(process.cwd(), 'dist', 'downloads', 'HeritageAR.apk'),
+    ]) {
+      try {
+        const stat = fs.statSync(candidate);
+        if (stat.isFile() && stat.size > 0) {
+          return res.json({
+            available: true,
+            downloadUrl: '/downloads/HeritageAR.apk',
+            fileName: 'HeritageAR.apk',
+          });
+        }
+      } catch {
+        // try next candidate
       }
-    } catch {
-      // No bundled APK present
     }
     return res.json({ available: false, downloadUrl: null, fileName: 'HeritageAR.apk' });
   });
@@ -689,6 +719,84 @@ export async function createApp(customStore?: AppStore) {
         ipHash: hashIp(req.ip),
       });
       res.json({ user: store.toUserDTO(user), token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Google Sign-In: the website (Google Identity Services) and the Android app (Credential
+  // Manager) send the Google-signed ID token here. We verify it server-side, link or create the
+  // user (persisted in Supabase), and issue the same opaque session token as password login.
+  api.get('/auth/google/status', (_req, res) => {
+    res.json({ enabled: googleClientIds().length > 0 });
+  });
+
+  api.post('/auth/google', authLimiter, authSocketLimiter, async (req, res, next) => {
+    try {
+      if (googleClientIds().length === 0) {
+        throw new AppError(
+          503,
+          'GOOGLE_AUTH_NOT_CONFIGURED',
+          'Google Sign-In is not configured on this server yet.',
+        );
+      }
+      const input = parseBody(googleAuthSchema, req.body);
+      let identity;
+      try {
+        identity = await verifyGoogleIdToken(input.idToken);
+      } catch (err) {
+        if (err instanceof GoogleTokenError) {
+          throw new AppError(401, 'UNAUTHENTICATED', 'Google sign-in could not be verified. Please try again.');
+        }
+        throw err;
+      }
+      const email = identity.email.toLowerCase();
+      // 1) Returning Google user: match by stable Google subject first.
+      let user = [...store.users.values()].find((u) => u.googleSub === identity.sub);
+      let created = false;
+      if (!user) {
+        // 2) Existing password account with the same verified email: link Google to it.
+        const byEmail = [...store.users.values()].find((u) => u.email === email);
+        if (byEmail) {
+          if (byEmail.googleSub && byEmail.googleSub !== identity.sub) {
+            throw new AppError(409, 'CONFLICT', 'This email is already linked to a different Google account.');
+          }
+          byEmail.googleSub = identity.sub;
+          if (identity.picture && !byEmail.avatarUrl) byEmail.avatarUrl = identity.picture;
+          user = byEmail;
+        } else {
+          // 3) Brand new account created by Google Sign-In.
+          const id = `usr-${crypto.randomUUID().slice(0, 10)}`;
+          user = {
+            id,
+            email,
+            // Unusable password hash: Google-only accounts cannot use password login until they
+            // set a password through a future flow. Never equals any scrypt verification.
+            passwordHash: `google-oauth$${crypto.randomBytes(24).toString('hex')}`,
+            displayName: identity.name || email.split('@')[0] || 'Explorer',
+            role: 'USER',
+            preferredLanguage: 'en',
+            createdAt: new Date().toISOString(),
+            googleSub: identity.sub,
+            avatarUrl: identity.picture,
+            hasPassword: false,
+          };
+          store.users.set(id, user);
+          created = true;
+        }
+      } else if (identity.picture && !user.avatarUrl) {
+        user.avatarUrl = identity.picture;
+      }
+      const token = issueSession(res, req, user.id);
+      store.writeAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: created ? 'auth.google_register' : 'auth.google_login',
+        entityType: 'User',
+        entityId: user.id,
+        ipHash: hashIp(req.ip),
+      });
+      res.status(created ? 201 : 200).json({ user: store.toUserDTO(user), token });
     } catch (err) {
       next(err);
     }
@@ -901,6 +1009,7 @@ export async function createApp(customStore?: AppStore) {
       for (let i = store.devInbox.length - 1; i >= 0; i -= 1) {
         if (store.devInbox[i].to === user.email) store.devInbox.splice(i, 1);
       }
+      store.appStates.delete(user.id);
       clearSessionCookie(res);
       res.status(204).end();
     } catch (err) {
@@ -1846,6 +1955,33 @@ export async function createApp(customStore?: AppStore) {
     return res.status(204).end();
   });
 
+  // ===== APP PROGRESS STATE (offline-first Android app sync) =====
+  api.get('/me/app-state', requireAuth, (req, res) => {
+    const saved = store.appStates.get(req.user!.id);
+    if (!saved) return res.json({ state: null, updatedAt: null });
+    const { userId: _userId, updatedAt, ...state } = saved;
+    return res.json({ state, updatedAt });
+  });
+
+  api.put('/me/app-state', requireAuth, (req, res, next) => {
+    try {
+      const input = parseBody(appStateSchema, req.body);
+      const state: StoredAppState = {
+        userId: req.user!.id,
+        visitedSlugs: [...new Set(input.visitedSlugs)],
+        completedSteps: [...new Set(input.completedSteps)],
+        quizScores: input.quizScores,
+        savedNewsIds: [...new Set(input.savedNewsIds)],
+        submissions: input.submissions,
+        updatedAt: new Date().toISOString(),
+      };
+      store.appStates.set(req.user!.id, state);
+      return res.json({ ok: true, updatedAt: state.updatedAt });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   // ===== BOOKMARKS =====
   api.get('/me/bookmarks', requireAuth, (req, res) => {
     const lang = parseLang(req.query.lang);
@@ -2533,10 +2669,18 @@ export async function createApp(customStore?: AppStore) {
   });
 
   app.get('/downloads/HeritageAR.apk', (_req, res, next) => {
-    const localApkPath = path.resolve(process.cwd(), 'public', 'downloads', 'HeritageAR.apk');
-    if (!fs.existsSync(localApkPath)) {
-      return next(new AppError(404, 'NOT_FOUND', 'APK file not found.'));
-    }
+    const apkCandidates = [
+      path.resolve(process.cwd(), 'public', 'downloads', 'HeritageAR.apk'),
+      path.resolve(process.cwd(), 'dist', 'downloads', 'HeritageAR.apk'),
+    ];
+    const localApkPath = apkCandidates.find((p) => {
+      try {
+        return fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (!localApkPath) return next(new AppError(404, 'NOT_FOUND', 'APK file not found.'));
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', 'attachment; filename="HeritageAR.apk"');
     return res.sendFile(localApkPath);

@@ -136,6 +136,11 @@ private fun HeritageApp(viewModel: MainViewModel) {
     val news by viewModel.news.collectAsState()
     val newsLoading by viewModel.newsLoading.collectAsState()
     val weatherMap by viewModel.weatherMap.collectAsState()
+    val authSession by viewModel.authSession.collectAsState()
+    val authBusy by viewModel.authBusy.collectAsState()
+    val authMessage by viewModel.authMessage.collectAsState()
+    val syncing by viewModel.syncing.collectAsState()
+    val lastSyncedAt by viewModel.lastSyncedAt.collectAsState()
 
     val lang = progress.language
     val t = uiStrings(lang)
@@ -244,7 +249,14 @@ private fun HeritageApp(viewModel: MainViewModel) {
                                 lang = lang,
                                 progress = progress,
                                 onLanguageChange = viewModel::setLanguage,
-                                onAddSubmission = viewModel::addSubmission
+                                onAddSubmission = viewModel::addSubmission,
+                                session = authSession,
+                                authBusy = authBusy,
+                                authMessage = authMessage,
+                                syncing = syncing,
+                                lastSyncedAt = lastSyncedAt,
+                                onGoogleSignIn = viewModel::signInWithGoogle,
+                                onSignOut = viewModel::signOut
                             )
                         }
                         composable(Routes.FIGURES) {

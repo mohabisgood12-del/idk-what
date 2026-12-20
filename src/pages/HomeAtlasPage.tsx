@@ -50,6 +50,36 @@ export function HomeAtlasPage() {
   const [search, setSearch] = useState('');
   const [topicPhotos, setTopicPhotos] = useState<string[]>([]);
   const [activeStructId, setActiveStructId] = useState(EXPLODED_STRUCTURES[0].id);
+  const [apk, setApk] = useState<{ url: string; label: string }>({
+    url: '/downloads/HeritageAR.apk',
+    label: 'HeritageAR.apk',
+  });
+
+  // Resolve the real APK download URL + package size from the API (so the label stays accurate).
+  useEffect(() => {
+    let alive = true;
+    api
+      .apkStatus()
+      .then(async (res) => {
+        if (!alive || !res.available || !res.downloadUrl) return;
+        const url = res.downloadUrl;
+        let label = res.fileName || 'HeritageAR.apk';
+        try {
+          const head = await fetch(url, { method: 'HEAD' });
+          const len = Number(head.headers.get('content-length') || '0');
+          if (len > 0) {
+            label = `${res.fileName || 'HeritageAR.apk'} (${len >= 1024 * 1024 ? `${(len / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(len / 1024))} KB`})`;
+          }
+        } catch {
+          // keep plain filename label
+        }
+        if (alive) setApk({ url, label });
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Resolve 6 completely UNIQUE real atlas photographs strictly deduplicated from the 6 hero monuments
   useEffect(() => {
@@ -341,11 +371,11 @@ export function HomeAtlasPage() {
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <PWAInstallButton />
             <a
-              href="/downloads/HeritageAR.apk"
+              href={apk.url}
               download="HeritageAR.apk"
               className="glass-button inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full text-xs sm:text-sm font-semibold"
             >
-              <span>HeritageAR.apk (37 KB)</span>
+              <span>{apk.label}</span>
             </a>
           </div>
         </div>
